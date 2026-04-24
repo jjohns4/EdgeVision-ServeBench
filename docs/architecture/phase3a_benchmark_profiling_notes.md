@@ -15,8 +15,8 @@ This step does not change correctness flow, does not add COCOeval, does not add 
 - Execution model: synchronous single-image loop
 - Smoke benchmark default: `eval.max_images = 50`
 
-The benchmark app records only end-to-end latency around `SyncRunner::Run()`.
-It does not expose preprocess, inference, or postprocess sub-stage timing because that data is not available through the current public API and Phase 3A does not change that API.
+The benchmark app records end-to-end latency around `SyncRunner::Run()`.
+Phase 3A-2 additionally hardens this path with stage-level timing carried through `FrameResult::timing`.
 
 ## Outputs
 
@@ -39,6 +39,14 @@ Each summary JSON contains:
 - `p90_latency_ms`
 - `p95_latency_ms`
 - `fps`
+
+It also contains a `latency_ms` object with stage-level profiling for:
+
+- `preprocess`
+- `inference`
+- `postprocess`
+- `visualization`
+- `total`
 
 ## Visualization side effect boundary
 

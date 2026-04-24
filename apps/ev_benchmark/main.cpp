@@ -17,6 +17,16 @@
 
 namespace {
 
+struct StageStats {
+  double mean_ms = 0.0;
+  double p50_ms = 0.0;
+  double p90_ms = 0.0;
+  double p95_ms = 0.0;
+  double p99_ms = 0.0;
+  double min_ms = 0.0;
+  double max_ms = 0.0;
+};
+
 struct BenchmarkConfig {
   std::string images_dir;
   std::string summary_json_path;
@@ -113,15 +123,54 @@ double ComputePercentile(std::vector<double> values, double percentile) {
   return values[lower_index] * (1.0 - fraction) + values[upper_index] * fraction;
 }
 
+StageStats BuildStageStats(const std::vector<double>& values) {
+  StageStats stats;
+  if (values.empty()) {
+    return stats;
+  }
+
+  stats.mean_ms =
+      std::accumulate(values.begin(), values.end(), 0.0) / values.size();
+  stats.p50_ms = ComputePercentile(values, 0.50);
+  stats.p90_ms = ComputePercentile(values, 0.90);
+  stats.p95_ms = ComputePercentile(values, 0.95);
+  stats.p99_ms = ComputePercentile(values, 0.99);
+  const auto minmax = std::minmax_element(values.begin(), values.end());
+  stats.min_ms = *minmax.first;
+  stats.max_ms = *minmax.second;
+  return stats;
+}
+
+void WriteStageStatsJson(std::ostream& output,
+                         const char* name,
+                         const StageStats& stats,
+                         bool with_trailing_comma) {
+  output << "    \"" << name << "\": {\n"
+         << std::fixed << std::setprecision(6)
+         << "      \"mean_ms\": " << stats.mean_ms << ",\n"
+         << "      \"p50_ms\": " << stats.p50_ms << ",\n"
+         << "      \"p90_ms\": " << stats.p90_ms << ",\n"
+         << "      \"p95_ms\": " << stats.p95_ms << ",\n"
+         << "      \"p99_ms\": " << stats.p99_ms << ",\n"
+         << "      \"min_ms\": " << stats.min_ms << ",\n"
+         << "      \"max_ms\": " << stats.max_ms << "\n"
+         << "    }";
+  if (with_trailing_comma) {
+    output << ",";
+  }
+  output << "\n";
+}
+
 bool WriteSummaryJson(const std::filesystem::path& output_path,
                       const edgevision::AppConfig& app_config,
                       size_t image_count,
                       size_t total_detections,
                       double total_time_ms,
-                      double mean_latency_ms,
-                      double p50_latency_ms,
-                      double p90_latency_ms,
-                      double p95_latency_ms,
+                      const StageStats& preprocess_stats,
+                      const StageStats& inference_stats,
+                      const StageStats& postprocess_stats,
+                      const StageStats& visualization_stats,
+                      const StageStats& total_stats,
                       double fps) {
   if (output_path.has_parent_path()) {
     std::filesystem::create_directories(output_path.parent_path());
@@ -139,11 +188,18 @@ bool WriteSummaryJson(const std::filesystem::path& output_path,
          << "  \"total_detections\": " << total_detections << ",\n"
          << std::fixed << std::setprecision(6)
          << "  \"total_time_ms\": " << total_time_ms << ",\n"
-         << "  \"mean_latency_ms\": " << mean_latency_ms << ",\n"
-         << "  \"p50_latency_ms\": " << p50_latency_ms << ",\n"
-         << "  \"p90_latency_ms\": " << p90_latency_ms << ",\n"
-         << "  \"p95_latency_ms\": " << p95_latency_ms << ",\n"
-         << "  \"fps\": " << fps << "\n"
+         << "  \"mean_latency_ms\": " << total_stats.mean_ms << ",\n"
+         << "  \"p50_latency_ms\": " << total_stats.p50_ms << ",\n"
+         << "  \"p90_latency_ms\": " << total_stats.p90_ms << ",\n"
+         << "  \"p95_latency_ms\": " << total_stats.p95_ms << ",\n"
+         << "  \"fps\": " << fps << ",\n"
+         << "  \"latency_ms\": {\n";
+  WriteStageStatsJson(output, "preprocess", preprocess_stats, true);
+  WriteStageStatsJson(output, "inference", inference_stats, true);
+  WriteStageStatsJson(output, "postprocess", postprocess_stats, true);
+  WriteStageStatsJson(output, "visualization", visualization_stats, true);
+  WriteStageStatsJson(output, "total", total_stats, false);
+  output << "  }\n"
          << "}\n";
   return true;
 }
@@ -208,8 +264,16 @@ int main(int argc, char** argv) {
             << " | images_to_process=" << images_to_process
             << " | summary_json=" << benchmark_config.summary_json_path << "\n";
 
-  std::vector<double> latencies_ms;
-  latencies_ms.reserve(images_to_process);
+  std::vector<double> preprocess_latencies_ms;
+  std::vector<double> inference_latencies_ms;
+  std::vector<double> postprocess_latencies_ms;
+  std::vector<double> visualization_latencies_ms;
+  std::vector<double> total_latencies_ms;
+  preprocess_latencies_ms.reserve(images_to_process);
+  inference_latencies_ms.reserve(images_to_process);
+  postprocess_latencies_ms.reserve(images_to_process);
+  visualization_latencies_ms.reserve(images_to_process);
+  total_latencies_ms.reserve(images_to_process);
   size_t total_detections = 0;
 
   for (size_t index = 0; index < images_to_process; ++index) {
@@ -217,18 +281,18 @@ int main(int argc, char** argv) {
     input.source_path = image_paths[index].string();
 
     edgevision::FrameResult result;
-    const auto start_time = std::chrono::steady_clock::now();
     status = runner.Run(input, &result);
-    const auto end_time = std::chrono::steady_clock::now();
     if (!status.ok()) {
       std::cerr << "Run failed for " << image_paths[index]
                 << ": " << status.message() << "\n";
       return 1;
     }
 
-    const double latency_ms =
-        std::chrono::duration<double, std::milli>(end_time - start_time).count();
-    latencies_ms.push_back(latency_ms);
+    preprocess_latencies_ms.push_back(result.timing.preprocess_ms);
+    inference_latencies_ms.push_back(result.timing.inference_ms);
+    postprocess_latencies_ms.push_back(result.timing.postprocess_ms);
+    visualization_latencies_ms.push_back(result.timing.visualization_ms);
+    total_latencies_ms.push_back(result.timing.total_ms);
     total_detections += result.detections.size();
 
     if ((index + 1) % 10 == 0 || (index + 1) == images_to_process) {
@@ -237,21 +301,22 @@ int main(int argc, char** argv) {
     }
   }
 
+  const StageStats preprocess_stats = BuildStageStats(preprocess_latencies_ms);
+  const StageStats inference_stats = BuildStageStats(inference_latencies_ms);
+  const StageStats postprocess_stats = BuildStageStats(postprocess_latencies_ms);
+  const StageStats visualization_stats = BuildStageStats(visualization_latencies_ms);
+  const StageStats total_stats = BuildStageStats(total_latencies_ms);
   const double total_time_ms =
-      std::accumulate(latencies_ms.begin(), latencies_ms.end(), 0.0);
-  const double mean_latency_ms =
-      latencies_ms.empty() ? 0.0 : total_time_ms / latencies_ms.size();
-  const double p50_latency_ms = ComputePercentile(latencies_ms, 0.50);
-  const double p90_latency_ms = ComputePercentile(latencies_ms, 0.90);
-  const double p95_latency_ms = ComputePercentile(latencies_ms, 0.95);
+      std::accumulate(total_latencies_ms.begin(), total_latencies_ms.end(), 0.0);
   const double fps =
       total_time_ms <= 0.0 ? 0.0
-                           : static_cast<double>(latencies_ms.size()) * 1000.0 / total_time_ms;
+                           : static_cast<double>(total_latencies_ms.size()) * 1000.0 / total_time_ms;
 
   const std::filesystem::path summary_json_path(benchmark_config.summary_json_path);
-  if (!WriteSummaryJson(summary_json_path, app_config, latencies_ms.size(),
-                        total_detections, total_time_ms, mean_latency_ms,
-                        p50_latency_ms, p90_latency_ms, p95_latency_ms, fps)) {
+  if (!WriteSummaryJson(summary_json_path, app_config, total_latencies_ms.size(),
+                        total_detections, total_time_ms, preprocess_stats,
+                        inference_stats, postprocess_stats, visualization_stats,
+                        total_stats, fps)) {
     std::cerr << "Failed to write benchmark summary JSON: "
               << summary_json_path << "\n";
     return 1;
@@ -265,13 +330,15 @@ int main(int argc, char** argv) {
   std::cout << "Benchmark finished"
             << " | backend=" << app_config.runtime.backend
             << " | model_name=" << app_config.model.model_name
-            << " | image_count=" << latencies_ms.size()
+            << " | image_count=" << total_latencies_ms.size()
             << " | total_detections=" << total_detections
             << " | total_time_ms=" << std::fixed << std::setprecision(3) << total_time_ms
-            << " | mean_latency_ms=" << mean_latency_ms
-            << " | p50_latency_ms=" << p50_latency_ms
-            << " | p90_latency_ms=" << p90_latency_ms
-            << " | p95_latency_ms=" << p95_latency_ms
+            << " | preprocess_mean_ms=" << preprocess_stats.mean_ms
+            << " | inference_mean_ms=" << inference_stats.mean_ms
+            << " | postprocess_mean_ms=" << postprocess_stats.mean_ms
+            << " | visualization_mean_ms=" << visualization_stats.mean_ms
+            << " | total_mean_ms=" << total_stats.mean_ms
+            << " | total_p95_ms=" << total_stats.p95_ms
             << " | fps=" << fps
             << " | summary_json=" << summary_json_path << "\n";
 

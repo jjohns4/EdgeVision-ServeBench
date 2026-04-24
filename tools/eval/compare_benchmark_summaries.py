@@ -31,16 +31,21 @@ def load_summary(path: Path) -> dict:
   required_keys = (
       "backend",
       "image_count",
-      "mean_latency_ms",
-      "p50_latency_ms",
-      "p90_latency_ms",
-      "p95_latency_ms",
       "fps",
       "total_detections",
+      "latency_ms",
   )
   for key in required_keys:
     if key not in payload:
       raise ValueError(f"{path} is missing required key '{key}'.")
+
+  required_stages = ("preprocess", "inference", "postprocess", "total")
+  for stage in required_stages:
+    if stage not in payload["latency_ms"]:
+      raise ValueError(f"{path} is missing latency_ms.{stage}.")
+    for metric in ("mean_ms", "p95_ms"):
+      if metric not in payload["latency_ms"][stage]:
+        raise ValueError(f"{path} is missing latency_ms.{stage}.{metric}.")
   return payload
 
 
@@ -71,19 +76,33 @@ def main() -> int:
   markdown = "\n".join([
       "# Benchmark Comparison",
       "",
-      "| backend | image_count | mean_latency_ms | p50_latency_ms | p90_latency_ms | p95_latency_ms | fps | total_detections |",
-      "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+      "| backend | image_count | fps | preprocess mean | preprocess p95 | inference mean | inference p95 | postprocess mean | postprocess p95 | total mean | total p95 | total_detections |",
+      "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
       (
           f"| {ort_summary['backend']} | {ort_summary['image_count']} | "
-          f"{ort_summary['mean_latency_ms']:.6f} | {ort_summary['p50_latency_ms']:.6f} | "
-          f"{ort_summary['p90_latency_ms']:.6f} | {ort_summary['p95_latency_ms']:.6f} | "
-          f"{ort_summary['fps']:.6f} | {ort_summary['total_detections']} |"
+          f"{ort_summary['fps']:.6f} | "
+          f"{ort_summary['latency_ms']['preprocess']['mean_ms']:.6f} | "
+          f"{ort_summary['latency_ms']['preprocess']['p95_ms']:.6f} | "
+          f"{ort_summary['latency_ms']['inference']['mean_ms']:.6f} | "
+          f"{ort_summary['latency_ms']['inference']['p95_ms']:.6f} | "
+          f"{ort_summary['latency_ms']['postprocess']['mean_ms']:.6f} | "
+          f"{ort_summary['latency_ms']['postprocess']['p95_ms']:.6f} | "
+          f"{ort_summary['latency_ms']['total']['mean_ms']:.6f} | "
+          f"{ort_summary['latency_ms']['total']['p95_ms']:.6f} | "
+          f"{ort_summary['total_detections']} |"
       ),
       (
           f"| {trt_summary['backend']} | {trt_summary['image_count']} | "
-          f"{trt_summary['mean_latency_ms']:.6f} | {trt_summary['p50_latency_ms']:.6f} | "
-          f"{trt_summary['p90_latency_ms']:.6f} | {trt_summary['p95_latency_ms']:.6f} | "
-          f"{trt_summary['fps']:.6f} | {trt_summary['total_detections']} |"
+          f"{trt_summary['fps']:.6f} | "
+          f"{trt_summary['latency_ms']['preprocess']['mean_ms']:.6f} | "
+          f"{trt_summary['latency_ms']['preprocess']['p95_ms']:.6f} | "
+          f"{trt_summary['latency_ms']['inference']['mean_ms']:.6f} | "
+          f"{trt_summary['latency_ms']['inference']['p95_ms']:.6f} | "
+          f"{trt_summary['latency_ms']['postprocess']['mean_ms']:.6f} | "
+          f"{trt_summary['latency_ms']['postprocess']['p95_ms']:.6f} | "
+          f"{trt_summary['latency_ms']['total']['mean_ms']:.6f} | "
+          f"{trt_summary['latency_ms']['total']['p95_ms']:.6f} | "
+          f"{trt_summary['total_detections']} |"
       ),
       "",
   ])

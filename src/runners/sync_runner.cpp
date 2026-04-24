@@ -7,10 +7,19 @@
 #include "../postprocess/yolo_postprocessor.hpp"
 #include "../preprocess/image_preprocessor.hpp"
 
+#include <chrono>
 #include <utility>
 #include <vector>
 
 namespace edgevision {
+namespace {
+
+double DurationMs(std::chrono::steady_clock::time_point start_time,
+                  std::chrono::steady_clock::time_point end_time) {
+  return std::chrono::duration<double, std::milli>(end_time - start_time).count();
+}
+
+}  // namespace
 
 class SyncRunner::Impl {
  public:
@@ -78,15 +87,23 @@ Status SyncRunner::Run(const InputFrame& input, FrameResult* result) {
                   "Input image path is empty for SyncRunner::Run().");
   }
 
+  result->timing = TimingProfile{};
+  const auto total_start_time = std::chrono::steady_clock::now();
+
   internal::PreparedInput prepared;
+  const auto preprocess_start_time = std::chrono::steady_clock::now();
   Status status = internal::LoadAndPreprocessImage(
       source_path, impl_->config.model.input_width, impl_->config.model.input_height, &prepared);
+  const auto preprocess_end_time = std::chrono::steady_clock::now();
+  result->timing.preprocess_ms =
+      DurationMs(preprocess_start_time, preprocess_end_time);
   if (!status.ok()) {
     return status;
   }
 
   const std::vector<int64_t> input_shape(prepared.shape.begin(), prepared.shape.end());
   internal::InferenceTensorOutput output;
+  const auto inference_start_time = std::chrono::steady_clock::now();
   if (impl_->config.runtime.backend == "onnxruntime") {
     status = impl_->ort_session.Run(prepared.tensor_values, input_shape, &output);
     if (!status.ok()) {
@@ -101,24 +118,38 @@ Status SyncRunner::Run(const InputFrame& input, FrameResult* result) {
     return Status(StatusCode::kConfigError,
                   "Unsupported backend. Expected onnxruntime or tensorrt.");
   }
+  const auto inference_end_time = std::chrono::steady_clock::now();
+  result->timing.inference_ms =
+      DurationMs(inference_start_time, inference_end_time);
 
   result->source_path = source_path;
   result->backend = impl_->config.runtime.backend;
   result->model_name = impl_->config.model.model_name;
   result->detections.clear();
 
+  const auto postprocess_start_time = std::chrono::steady_clock::now();
   status = internal::DecodeYoloDetections(
       output, prepared.metadata, impl_->execution_options.score_threshold,
       impl_->execution_options.nms_iou_threshold, &result->detections);
+  const auto postprocess_end_time = std::chrono::steady_clock::now();
+  result->timing.postprocess_ms =
+      DurationMs(postprocess_start_time, postprocess_end_time);
   if (!status.ok()) {
     return status;
   }
 
+  const auto visualization_start_time = std::chrono::steady_clock::now();
   status = internal::SaveAnnotatedResultImage(
       prepared.original_image, *result, impl_->execution_options.output_image_path);
+  const auto visualization_end_time = std::chrono::steady_clock::now();
+  result->timing.visualization_ms =
+      DurationMs(visualization_start_time, visualization_end_time);
   if (!status.ok()) {
     return status;
   }
+
+  const auto total_end_time = std::chrono::steady_clock::now();
+  result->timing.total_ms = DurationMs(total_start_time, total_end_time);
 
   return Status::Ok();
 }

@@ -18,10 +18,19 @@ struct Detection {
   float height = 0.0F;
 };
 
+struct TimingProfile {
+  double preprocess_ms = 0.0;
+  double inference_ms = 0.0;
+  double postprocess_ms = 0.0;
+  double visualization_ms = 0.0;
+  double total_ms = 0.0;
+};
+
 struct FrameResult {
   std::string source_path;
   std::string backend;
   std::string model_name;
+  TimingProfile timing;
   std::vector<Detection> detections;
 };
 
