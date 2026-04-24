@@ -1,0 +1,15 @@
+model_name: yolo11s
+
+artifacts:
+  onnx_path: artifacts/models/yolo11s.onnx
+  engine_path: artifacts/engines/yolo11s_fp16.engine
+
+tensorrt:
+  build_tool: trtexec
+  precision: fp16
+  static_onnx_input_shape: 1x3x640x640
+  trtexec_uses_default_model_shape: true
+
+runtime_contract:
+  mode: load-only
+  build_if_missing: false
