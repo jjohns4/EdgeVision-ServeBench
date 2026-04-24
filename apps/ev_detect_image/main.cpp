@@ -1,7 +1,6 @@
 #include <iostream>
 #include <string>
 
-#include "../../src/core/pipeline/execution_options.hpp"
 #include "edgevision/config.hpp"
 #include "edgevision/sync_runner.hpp"
 #include "edgevision/types.hpp"
@@ -29,15 +28,6 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  edgevision::internal::ExecutionOptions execution_options;
-  status = edgevision::internal::LoadExecutionOptionsFromYaml(config_path, &execution_options);
-  if (!status.ok()) {
-    std::cerr << "Failed to load execution options: " << status.message() << "\n";
-    return 1;
-  }
-  edgevision::internal::RegisterExecutionOptions(config, execution_options);
-  execution_options = edgevision::internal::ResolveExecutionOptions(config);
-
   edgevision::SyncRunner runner;
   status = runner.Initialize(config);
   if (!status.ok()) {
@@ -45,9 +35,15 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  std::cout << "ONNX Runtime session initialized"
-            << " | model=" << config.model.model_name
-            << " | onnx=" << config.model.onnx_path << "\n";
+  std::cout << "Inference backend initialized"
+            << " | backend=" << config.runtime.backend
+            << " | model=" << config.model.model_name;
+  if (config.runtime.backend == "onnxruntime") {
+    std::cout << " | onnx=" << config.model.onnx_path;
+  } else if (config.runtime.backend == "tensorrt") {
+    std::cout << " | engine=" << config.model.engine_path;
+  }
+  std::cout << "\n";
 
   edgevision::InputFrame input;
   input.source_path = config.io.input_image;
@@ -59,12 +55,10 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  std::cout << "Real ONNX Runtime inference completed"
+  std::cout << "Real single-image inference completed"
+            << " | backend=" << result.backend
             << " | input=" << result.source_path
-            << " | detections=" << result.detections.size()
-            << " | score_threshold=" << execution_options.score_threshold
-            << " | nms_iou_threshold=" << execution_options.nms_iou_threshold
-            << " | output_image=" << execution_options.output_image_path << "\n";
+            << " | detections=" << result.detections.size() << "\n";
 
   return 0;
 }

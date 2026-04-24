@@ -1,5 +1,7 @@
 #include "edgevision/config.hpp"
 
+#include "../core/pipeline/execution_options.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <exception>
@@ -73,6 +75,14 @@ Status LoadAppConfigFromYaml(const std::string& yaml_path, AppConfig* config) {
       return Status(StatusCode::kConfigError,
                     "model.input_width and model.input_height must be positive.");
     }
+
+    internal::ExecutionOptions execution_options;
+    Status status = internal::LoadExecutionOptionsFromYaml(yaml_path, &execution_options);
+    if (!status.ok()) {
+      return status;
+    }
+
+    internal::RegisterExecutionOptions(parsed, execution_options);
 
     *config = parsed;
     return Status::Ok();

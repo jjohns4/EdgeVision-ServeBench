@@ -1,6 +1,7 @@
 #include "edgevision/sync_runner.hpp"
 
 #include "../backends/onnxruntime/ort_session.hpp"
+#include "../backends/tensorrt/trt_engine.hpp"
 #include "../core/pipeline/execution_options.hpp"
 #include "../postprocess/result_visualizer.hpp"
 #include "../postprocess/yolo_postprocessor.hpp"
@@ -17,6 +18,7 @@ class SyncRunner::Impl {
   AppConfig config;
   internal::ExecutionOptions execution_options;
   internal::OrtSessionRunner ort_session;
+  internal::TrtEngineRunner trt_engine;
 };
 
 SyncRunner::SyncRunner() : impl_(std::make_unique<Impl>()) {}
@@ -28,24 +30,30 @@ SyncRunner::SyncRunner(SyncRunner&&) noexcept = default;
 SyncRunner& SyncRunner::operator=(SyncRunner&&) noexcept = default;
 
 Status SyncRunner::Initialize(const AppConfig& config) {
-  if (config.runtime.backend != "onnxruntime") {
-    return Status(StatusCode::kUnimplemented,
-                  "Step 1B only implements real ONNX Runtime inference.");
-  }
-
   if (config.model.model_name != "yolo11s") {
     return Status(StatusCode::kConfigError,
-                  "SyncRunner only accepts the yolo11s model in Step 1B.");
+                  "SyncRunner only accepts the yolo11s model in the current project scope.");
   }
 
-  if (config.model.onnx_path.empty()) {
+  Status status;
+  if (config.runtime.backend == "onnxruntime") {
+    if (config.model.onnx_path.empty()) {
+      return Status(StatusCode::kConfigError,
+                    "model.onnx_path must be set for ONNX Runtime inference.");
+    }
+
+    status = impl_->ort_session.Initialize(config.model.onnx_path);
+    if (!status.ok()) {
+      return status;
+    }
+  } else if (config.runtime.backend == "tensorrt") {
+    status = impl_->trt_engine.Initialize(config.model.engine_path);
+    if (!status.ok()) {
+      return status;
+    }
+  } else {
     return Status(StatusCode::kConfigError,
-                  "model.onnx_path must be set for ONNX Runtime inference.");
-  }
-
-  Status status = impl_->ort_session.Initialize(config.model.onnx_path);
-  if (!status.ok()) {
-    return status;
+                  "Unsupported backend. Expected onnxruntime or tensorrt.");
   }
 
   impl_->config = config;
@@ -78,14 +86,24 @@ Status SyncRunner::Run(const InputFrame& input, FrameResult* result) {
   }
 
   const std::vector<int64_t> input_shape(prepared.shape.begin(), prepared.shape.end());
-  internal::OrtTensorOutput output;
-  status = impl_->ort_session.Run(prepared.tensor_values, input_shape, &output);
-  if (!status.ok()) {
-    return status;
+  internal::InferenceTensorOutput output;
+  if (impl_->config.runtime.backend == "onnxruntime") {
+    status = impl_->ort_session.Run(prepared.tensor_values, input_shape, &output);
+    if (!status.ok()) {
+      return status;
+    }
+  } else if (impl_->config.runtime.backend == "tensorrt") {
+    status = impl_->trt_engine.Run(prepared.tensor_values, input_shape, &output);
+    if (!status.ok()) {
+      return status;
+    }
+  } else {
+    return Status(StatusCode::kConfigError,
+                  "Unsupported backend. Expected onnxruntime or tensorrt.");
   }
 
   result->source_path = source_path;
-  result->backend = "onnxruntime";
+  result->backend = impl_->config.runtime.backend;
   result->model_name = impl_->config.model.model_name;
   result->detections.clear();
 

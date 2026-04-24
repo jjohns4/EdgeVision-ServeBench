@@ -7,16 +7,11 @@
 
 #include <onnxruntime_cxx_api.h>
 
+#include "../../core/pipeline/inference_output.hpp"
 #include "edgevision/status.hpp"
 
 namespace edgevision {
 namespace internal {
-
-struct OrtTensorOutput {
-  std::string name;
-  std::vector<int64_t> shape;
-  std::vector<float> values;
-};
 
 class OrtSessionRunner {
  public:
@@ -80,10 +75,10 @@ class OrtSessionRunner {
 
   Status Run(const std::vector<float>& input_tensor_values,
              const std::vector<int64_t>& input_shape,
-             OrtTensorOutput* output) const {
+             InferenceTensorOutput* output) const {
     if (output == nullptr) {
       return Status(StatusCode::kInvalidArgument,
-                    "OrtTensorOutput output pointer is null.");
+                    "InferenceTensorOutput output pointer is null.");
     }
 
     if (!session_) {
@@ -131,7 +126,7 @@ class OrtSessionRunner {
                       "ONNX Runtime first output is not float32.");
       }
 
-      OrtTensorOutput parsed_output;
+      InferenceTensorOutput parsed_output;
       parsed_output.name = output_names_.front();
       parsed_output.shape = shape_info.GetShape();
 

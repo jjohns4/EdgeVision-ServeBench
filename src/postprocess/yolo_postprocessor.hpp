@@ -10,7 +10,7 @@
 #include "edgevision/status.hpp"
 #include "edgevision/types.hpp"
 
-#include "../backends/onnxruntime/ort_session.hpp"
+#include "../core/pipeline/inference_output.hpp"
 #include "../preprocess/image_preprocessor.hpp"
 
 namespace edgevision {
@@ -58,7 +58,7 @@ inline float ComputeIntersectionOverUnion(const RawDetection& lhs,
   return intersection_area / union_area;
 }
 
-inline Status BuildOutputView(const OrtTensorOutput& output, OutputView* view) {
+inline Status BuildOutputView(const InferenceTensorOutput& output, OutputView* view) {
   if (view == nullptr) {
     return Status(StatusCode::kInvalidArgument, "OutputView pointer is null.");
   }
@@ -101,7 +101,7 @@ inline Status BuildOutputView(const OrtTensorOutput& output, OutputView* view) {
                 "Unsupported YOLO output rank. Expected rank 2 or 3.");
 }
 
-inline float ReadOutputValue(const OrtTensorOutput& output,
+inline float ReadOutputValue(const InferenceTensorOutput& output,
                              const OutputView& view,
                              int64_t candidate_index,
                              int64_t attribute_index) {
@@ -195,7 +195,7 @@ inline std::vector<RawDetection> ApplyClassAwareNms(std::vector<RawDetection> de
   return kept;
 }
 
-inline Status DecodeYoloDetections(const OrtTensorOutput& output,
+inline Status DecodeYoloDetections(const InferenceTensorOutput& output,
                                    const PreprocessMetadata& metadata,
                                    float score_threshold,
                                    float nms_iou_threshold,

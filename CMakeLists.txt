@@ -36,6 +36,13 @@ find_library(TENSORRT_LIBRARY
     "${TENSORRT_ROOT}/lib"
     "${TENSORRT_ROOT}/targets/x86_64-linux-gnu/lib")
 
+find_library(TENSORRT_PLUGIN_LIBRARY
+  NAMES nvinfer_plugin
+  HINTS
+    "${TENSORRT_LIB_DIR}"
+    "${TENSORRT_ROOT}/lib"
+    "${TENSORRT_ROOT}/targets/x86_64-linux-gnu/lib")
+
 find_path(ONNXRUNTIME_INCLUDE_DIR
   NAMES onnxruntime_cxx_api.h
   HINTS
@@ -49,17 +56,47 @@ find_library(ONNXRUNTIME_LIBRARY
     "${ONNXRUNTIME_LIB_DIR}"
     "${ONNXRUNTIME_ROOT}/lib")
 
+find_path(CUDART_INCLUDE_DIR
+  NAMES cuda_runtime_api.h
+  HINTS
+    /usr
+    /usr/local/cuda
+    /usr/local/cuda-11.8
+  PATH_SUFFIXES
+    include
+    targets/x86_64-linux/include)
+
+find_library(CUDART_LIBRARY
+  NAMES cudart
+  HINTS
+    /usr/lib/x86_64-linux-gnu
+    /usr/local/cuda/lib64
+    /usr/local/cuda-11.8/targets/x86_64-linux/lib)
+
 if(NOT TENSORRT_INCLUDE_DIR OR NOT TENSORRT_LIBRARY)
   message(FATAL_ERROR "TensorRT was not found. Set TENSORRT_ROOT and optionally TENSORRT_LIB_DIR.")
+endif()
+
+if(NOT TENSORRT_PLUGIN_LIBRARY)
+  message(FATAL_ERROR "TensorRT plugin library was not found. Set TENSORRT_LIB_DIR to the directory containing libnvinfer_plugin.")
 endif()
 
 if(NOT ONNXRUNTIME_INCLUDE_DIR OR NOT ONNXRUNTIME_LIBRARY)
   message(FATAL_ERROR "ONNX Runtime was not found. Set ONNXRUNTIME_ROOT and optionally ONNXRUNTIME_LIB_DIR.")
 endif()
 
+if(NOT CUDART_INCLUDE_DIR OR NOT CUDART_LIBRARY)
+  message(FATAL_ERROR "CUDA runtime was not found. Install CUDA runtime libraries or set standard CUDA library paths.")
+endif()
+
 add_library(edgevision_tensorrt INTERFACE)
-target_include_directories(edgevision_tensorrt INTERFACE "${TENSORRT_INCLUDE_DIR}")
-target_link_libraries(edgevision_tensorrt INTERFACE "${TENSORRT_LIBRARY}")
+target_include_directories(edgevision_tensorrt INTERFACE
+  "${TENSORRT_INCLUDE_DIR}"
+  "${CUDART_INCLUDE_DIR}")
+target_link_libraries(edgevision_tensorrt INTERFACE
+  "${TENSORRT_LIBRARY}"
+  "${TENSORRT_PLUGIN_LIBRARY}"
+  "${CUDART_LIBRARY}")
 
 add_library(edgevision_onnxruntime INTERFACE)
 target_include_directories(edgevision_onnxruntime INTERFACE "${ONNXRUNTIME_INCLUDE_DIR}")
@@ -94,5 +131,8 @@ set_target_properties(edgevision_sdk ev_detect_image PROPERTIES
 
 message(STATUS "TensorRT include: ${TENSORRT_INCLUDE_DIR}")
 message(STATUS "TensorRT library: ${TENSORRT_LIBRARY}")
+message(STATUS "TensorRT plugin library: ${TENSORRT_PLUGIN_LIBRARY}")
+message(STATUS "CUDA runtime include: ${CUDART_INCLUDE_DIR}")
+message(STATUS "CUDA runtime library: ${CUDART_LIBRARY}")
 message(STATUS "ONNX Runtime include: ${ONNXRUNTIME_INCLUDE_DIR}")
 message(STATUS "ONNX Runtime library: ${ONNXRUNTIME_LIBRARY}")
