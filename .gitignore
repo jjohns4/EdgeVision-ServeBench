@@ -1,0 +1,45 @@
+# Build
+build/
+cmake-build-*/
+CMakeCache.txt
+CMakeFiles/
+compile_commands.json
+Makefile
+
+# IDE
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.env
+
+# Conda
+.conda/
+conda-meta/
+
+# Artifacts
+artifacts/models/*
+artifacts/engines/*
+artifacts/outputs/*
+artifacts/logs/*
+
+# Keep directory structure
+!artifacts/models/.gitkeep
+!artifacts/engines/.gitkeep
+!artifacts/outputs/.gitkeep
+!artifacts/logs/.gitkeep
+
+# Dataset
+data/coco/images/
+data/coco/annotations/
+
+# Keep optional placeholders
+!data/coco/images/.gitkeep
+!data/coco/annotations/.gitkeep
+
+# OS
+.DS_Store
+Thumbs.db
