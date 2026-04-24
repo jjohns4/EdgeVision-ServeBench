@@ -153,8 +153,10 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  if (app_config.runtime.backend != "onnxruntime") {
-    std::cerr << "This Phase 2C1 exporter only supports backend=onnxruntime.\n";
+  if (app_config.runtime.backend != "onnxruntime" &&
+      app_config.runtime.backend != "tensorrt") {
+    std::cerr << "Unsupported backend for COCO export: "
+              << app_config.runtime.backend << "\n";
     return 1;
   }
 
@@ -202,7 +204,8 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  std::cout << "COCO ORT export starting"
+  std::cout << "COCO export starting"
+            << " | backend=" << app_config.runtime.backend
             << " | images_total=" << image_paths.size()
             << " | max_images=" << export_config.max_images
             << " | images_to_process=" << images_to_process
@@ -255,7 +258,8 @@ int main(int argc, char** argv) {
   }
   prediction_output.close();
 
-  std::cout << "COCO ORT export finished"
+  std::cout << "COCO export finished"
+            << " | backend=" << app_config.runtime.backend
             << " | processed_images=" << processed_images
             << " | total_detections=" << exported_detections
             << " | prediction_json=" << prediction_json_path << "\n";

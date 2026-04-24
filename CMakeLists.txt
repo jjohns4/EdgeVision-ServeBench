@@ -126,6 +126,14 @@ add_executable(ev_detect_image
 
 target_link_libraries(ev_detect_image PRIVATE edgevision_sdk)
 
+add_executable(ev_export_coco
+  apps/ev_export_coco_ort/main.cpp)
+
+target_link_libraries(ev_export_coco
+  PRIVATE
+    edgevision_sdk
+    yaml-cpp)
+
 add_executable(ev_export_coco_ort
   apps/ev_export_coco_ort/main.cpp)
 
@@ -134,7 +142,7 @@ target_link_libraries(ev_export_coco_ort
     edgevision_sdk
     yaml-cpp)
 
-set_target_properties(edgevision_sdk ev_detect_image ev_export_coco_ort PROPERTIES
+set_target_properties(edgevision_sdk ev_detect_image ev_export_coco ev_export_coco_ort PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
 
 message(STATUS "TensorRT include: ${TENSORRT_INCLUDE_DIR}")

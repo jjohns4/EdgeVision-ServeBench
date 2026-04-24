@@ -23,7 +23,7 @@ The exporter maps the model's 80 contiguous class indices to the standard COCO c
 ## Export command
 
 ```bash
-./build/bin/ev_export_coco_ort configs/demo/phase2c1_ort_coco_eval.yaml
+./build/bin/ev_export_coco configs/demo/phase2c1_ort_coco_eval.yaml
 ```
 
 The exporter prints:
