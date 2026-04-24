@@ -15,6 +15,11 @@
 namespace edgevision {
 namespace internal {
 
+inline bool IsVisualizationDisabled(const std::string& output_image_path) {
+  return output_image_path.empty() ||
+         output_image_path == "__edgevision_disable_visualization__";
+}
+
 inline cv::Scalar ColorForClassId(int class_id) {
   const int base = std::max(0, class_id);
   return cv::Scalar((37 * base + 23) % 255, (17 * base + 101) % 255,
@@ -24,14 +29,13 @@ inline cv::Scalar ColorForClassId(int class_id) {
 inline Status SaveAnnotatedResultImage(const cv::Mat& original_image,
                                        const FrameResult& result,
                                        const std::string& output_image_path) {
+  if (IsVisualizationDisabled(output_image_path)) {
+    return Status::Ok();
+  }
+
   if (original_image.empty()) {
     return Status(StatusCode::kInvalidArgument,
                   "Original image is empty, cannot save result image.");
-  }
-
-  if (output_image_path.empty()) {
-    return Status(StatusCode::kInvalidArgument,
-                  "Output image path is empty.");
   }
 
   cv::Mat annotated = original_image.clone();

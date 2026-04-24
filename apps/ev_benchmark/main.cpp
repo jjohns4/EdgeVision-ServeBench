@@ -6,6 +6,7 @@
 #include <iomanip>
 #include <iostream>
 #include <numeric>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,8 @@
 #include "edgevision/types.hpp"
 
 namespace {
+
+constexpr const char* kDisableVisualizationPath = "__edgevision_disable_visualization__";
 
 struct StageStats {
   double mean_ms = 0.0;
@@ -31,6 +34,7 @@ struct BenchmarkConfig {
   std::string images_dir;
   std::string summary_json_path;
   std::string visualization_sink_path;
+  std::string legacy_visualization_path;
   int max_images = 0;
 };
 
@@ -74,6 +78,14 @@ bool LoadBenchmarkConfig(const std::string& yaml_path,
     }
 
     const YAML::Node io_node = root["io"];
+    std::string output_dir;
+    std::string input_image;
+    if (io_node && io_node["output_dir"]) {
+      output_dir = io_node["output_dir"].as<std::string>();
+    }
+    if (io_node && io_node["input_image"]) {
+      input_image = io_node["input_image"].as<std::string>();
+    }
     if (io_node && io_node["output_image"]) {
       config->visualization_sink_path = io_node["output_image"].as<std::string>();
     }
@@ -84,8 +96,62 @@ bool LoadBenchmarkConfig(const std::string& yaml_path,
           visualization_node["output_image_path"].as<std::string>();
     }
 
+    if (!output_dir.empty() && !input_image.empty()) {
+      const std::filesystem::path input_path(input_image);
+      const std::filesystem::path output_dir_path(output_dir);
+      const std::string stem =
+          input_path.stem().empty() ? "result" : input_path.stem().string();
+      config->legacy_visualization_path =
+          (output_dir_path / (stem + "_ort.jpg")).string();
+    }
+
     return true;
   } catch (const YAML::Exception& ex) {
+    *error_message = ex.what();
+    return false;
+  }
+}
+
+bool WriteBenchmarkRuntimeConfig(const std::string& source_yaml_path,
+                                 std::string* generated_yaml_path,
+                                 std::string* error_message) {
+  if (generated_yaml_path == nullptr || error_message == nullptr) {
+    return false;
+  }
+
+  try {
+    YAML::Node root = YAML::LoadFile(source_yaml_path);
+    if (!root["io"]) {
+      root["io"] = YAML::Node(YAML::NodeType::Map);
+    }
+    root["io"]["output_image"] = kDisableVisualizationPath;
+
+    if (!root["visualization"]) {
+      root["visualization"] = YAML::Node(YAML::NodeType::Map);
+    }
+    root["visualization"]["output_image_path"] = kDisableVisualizationPath;
+
+    const auto unique_suffix =
+        std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::filesystem::path temp_path =
+        std::filesystem::temp_directory_path() /
+        ("edgevision_benchmark_runtime_" + std::to_string(unique_suffix) + ".yaml");
+
+    std::ofstream output(temp_path);
+    if (!output) {
+      *error_message = "Failed to create temporary benchmark runtime config.";
+      return false;
+    }
+
+    output << root;
+    output.close();
+
+    *generated_yaml_path = temp_path.string();
+    return true;
+  } catch (const YAML::Exception& ex) {
+    *error_message = ex.what();
+    return false;
+  } catch (const std::exception& ex) {
     *error_message = ex.what();
     return false;
   }
@@ -214,18 +280,27 @@ int main(int argc, char** argv) {
 
   const std::string config_path = argv[1];
 
-  edgevision::AppConfig app_config;
-  edgevision::Status status =
-      edgevision::LoadAppConfigFromYaml(config_path, &app_config);
-  if (!status.ok()) {
-    std::cerr << "Failed to load app config: " << status.message() << "\n";
-    return 1;
-  }
-
   BenchmarkConfig benchmark_config;
   std::string error_message;
   if (!LoadBenchmarkConfig(config_path, &benchmark_config, &error_message)) {
     std::cerr << "Failed to load benchmark config: " << error_message << "\n";
+    return 1;
+  }
+
+  std::string runtime_config_path;
+  if (!WriteBenchmarkRuntimeConfig(config_path, &runtime_config_path, &error_message)) {
+    std::cerr << "Failed to prepare benchmark runtime config: "
+              << error_message << "\n";
+    return 1;
+  }
+
+  edgevision::AppConfig app_config;
+  edgevision::Status status =
+      edgevision::LoadAppConfigFromYaml(runtime_config_path, &app_config);
+  std::error_code remove_runtime_config_error;
+  std::filesystem::remove(runtime_config_path, remove_runtime_config_error);
+  if (!status.ok()) {
+    std::cerr << "Failed to load app config: " << status.message() << "\n";
     return 1;
   }
 
@@ -325,6 +400,11 @@ int main(int argc, char** argv) {
   if (!benchmark_config.visualization_sink_path.empty()) {
     std::error_code remove_error;
     std::filesystem::remove(benchmark_config.visualization_sink_path, remove_error);
+  }
+
+  if (!benchmark_config.legacy_visualization_path.empty()) {
+    std::error_code remove_error;
+    std::filesystem::remove(benchmark_config.legacy_visualization_path, remove_error);
   }
 
   std::cout << "Benchmark finished"

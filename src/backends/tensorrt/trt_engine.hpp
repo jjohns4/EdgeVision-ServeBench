@@ -47,15 +47,22 @@ class CudaBuffer {
   CudaBuffer(const CudaBuffer&) = delete;
   CudaBuffer& operator=(const CudaBuffer&) = delete;
 
-  Status Allocate(size_t bytes) {
+  size_t capacity_bytes() const { return capacity_bytes_; }
+
+  Status EnsureCapacity(size_t bytes) {
     if (bytes == 0) {
       return Status(StatusCode::kInvalidArgument,
                     "CUDA buffer allocation size must be positive.");
     }
 
+    if (data_ != nullptr && capacity_bytes_ >= bytes) {
+      return Status::Ok();
+    }
+
     if (data_ != nullptr) {
       cudaFree(data_);
       data_ = nullptr;
+      capacity_bytes_ = 0;
     }
 
     const cudaError_t error = cudaMalloc(&data_, bytes);
@@ -64,6 +71,7 @@ class CudaBuffer {
                     std::string("cudaMalloc failed: ") + cudaGetErrorString(error));
     }
 
+    capacity_bytes_ = bytes;
     return Status::Ok();
   }
 
@@ -71,6 +79,7 @@ class CudaBuffer {
 
  private:
   void* data_ = nullptr;
+  size_t capacity_bytes_ = 0;
 };
 
 inline Status CheckCuda(cudaError_t error, const std::string& action) {
@@ -312,32 +321,33 @@ class TrtEngineRunner {
                     "TensorRT output tensor has zero elements.");
     }
 
-    CudaBuffer input_buffer;
-    Status status = input_buffer.Allocate(expected_input_elements * sizeof(float));
+    const size_t input_bytes = expected_input_elements * sizeof(float);
+    const size_t output_bytes = output_elements * sizeof(float);
+
+    Status status = input_buffer_.EnsureCapacity(input_bytes);
     if (!status.ok()) {
       return status;
     }
 
-    CudaBuffer output_buffer;
-    status = output_buffer.Allocate(output_elements * sizeof(float));
+    status = output_buffer_.EnsureCapacity(output_bytes);
     if (!status.ok()) {
       return status;
     }
 
-    status = CheckCuda(cudaMemcpyAsync(input_buffer.data(), input_tensor_values.data(),
-                                       expected_input_elements * sizeof(float),
+    status = CheckCuda(cudaMemcpyAsync(input_buffer_.data(), input_tensor_values.data(),
+                                       input_bytes,
                                        cudaMemcpyHostToDevice, stream_),
                        "cudaMemcpyAsync input failed");
     if (!status.ok()) {
       return status;
     }
 
-    if (!context_->setTensorAddress(input_tensor_name_.c_str(), input_buffer.data())) {
+    if (!context_->setTensorAddress(input_tensor_name_.c_str(), input_buffer_.data())) {
       return Status(StatusCode::kInternal,
                     "Failed to bind TensorRT input tensor address.");
     }
 
-    if (!context_->setTensorAddress(output_tensor_name_.c_str(), output_buffer.data())) {
+    if (!context_->setTensorAddress(output_tensor_name_.c_str(), output_buffer_.data())) {
       return Status(StatusCode::kInternal,
                     "Failed to bind TensorRT output tensor address.");
     }
@@ -352,8 +362,8 @@ class TrtEngineRunner {
     parsed_output.shape = ToInt64Shape(output_dims);
     parsed_output.values.resize(output_elements);
 
-    status = CheckCuda(cudaMemcpyAsync(parsed_output.values.data(), output_buffer.data(),
-                                       output_elements * sizeof(float),
+    status = CheckCuda(cudaMemcpyAsync(parsed_output.values.data(), output_buffer_.data(),
+                                       output_bytes,
                                        cudaMemcpyDeviceToHost, stream_),
                        "cudaMemcpyAsync output failed");
     if (!status.ok()) {
@@ -378,6 +388,8 @@ class TrtEngineRunner {
   cudaStream_t stream_ = nullptr;
   std::string input_tensor_name_;
   std::string output_tensor_name_;
+  CudaBuffer input_buffer_;
+  CudaBuffer output_buffer_;
 };
 
 }  // namespace internal

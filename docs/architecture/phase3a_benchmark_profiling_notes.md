@@ -50,9 +50,11 @@ It also contains a `latency_ms` object with stage-level profiling for:
 
 ## Visualization side effect boundary
 
-The current sync runtime still produces a visualization file as part of its internal path.
-Phase 3A does not modify that runtime path.
-Instead, the benchmark configs point visualization to a fixed sink file, and the benchmark app removes that sink file after the run so benchmark artifacts stay focused on summaries instead of per-image outputs.
+Benchmark disables visualization by design.
+The benchmark app prepares a runtime-only config override that marks visualization output as disabled, so benchmark latency is not inflated by image encoding or file writes.
+
+`ev_detect_image` remains the path for visual output checking.
+Correctness export and benchmark stay as separate workflows.
 
 ## Phase boundary
 

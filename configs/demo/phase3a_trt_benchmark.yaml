@@ -13,7 +13,7 @@ model:
 io:
   input_image: data/coco/images/val2017/000000000139.jpg
   output_dir: artifacts/logs/benchmark
-  output_image: artifacts/logs/benchmark/trt_benchmark_sink.jpg
+  output_image: ""
 
 postprocess:
   score_threshold: 0.25
