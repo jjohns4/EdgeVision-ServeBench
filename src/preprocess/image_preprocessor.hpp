@@ -1,0 +1,121 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
+#include "edgevision/status.hpp"
+
+namespace edgevision {
+namespace internal {
+
+struct PreprocessMetadata {
+  int original_width = 0;
+  int original_height = 0;
+  int input_width = 0;
+  int input_height = 0;
+  int resized_width = 0;
+  int resized_height = 0;
+  int pad_left = 0;
+  int pad_top = 0;
+  float scale = 1.0F;
+};
+
+struct PreparedInput {
+  std::array<int64_t, 4> shape = {1, 3, 0, 0};
+  std::vector<float> tensor_values;
+  PreprocessMetadata metadata;
+  cv::Mat original_image;
+};
+
+inline Status LoadAndPreprocessImage(const std::string& image_path,
+                                     int input_width,
+                                     int input_height,
+                                     PreparedInput* prepared) {
+  if (prepared == nullptr) {
+    return Status(StatusCode::kInvalidArgument,
+                  "PreparedInput output pointer is null.");
+  }
+
+  if (image_path.empty()) {
+    return Status(StatusCode::kInvalidArgument, "Input image path is empty.");
+  }
+
+  if (input_width <= 0 || input_height <= 0) {
+    return Status(StatusCode::kInvalidArgument,
+                  "Model input size must be positive.");
+  }
+
+  cv::Mat image = cv::imread(image_path, cv::IMREAD_COLOR);
+  if (image.empty()) {
+    return Status(StatusCode::kNotFound,
+                  "Failed to load input image: " + image_path);
+  }
+
+  PreparedInput parsed;
+  parsed.original_image = image.clone();
+  parsed.metadata.original_width = image.cols;
+  parsed.metadata.original_height = image.rows;
+  parsed.metadata.input_width = input_width;
+  parsed.metadata.input_height = input_height;
+
+  const float width_scale =
+      static_cast<float>(input_width) / static_cast<float>(image.cols);
+  const float height_scale =
+      static_cast<float>(input_height) / static_cast<float>(image.rows);
+  parsed.metadata.scale = std::min(width_scale, height_scale);
+
+  parsed.metadata.resized_width =
+      std::max(1, static_cast<int>(std::round(image.cols * parsed.metadata.scale)));
+  parsed.metadata.resized_height =
+      std::max(1, static_cast<int>(std::round(image.rows * parsed.metadata.scale)));
+
+  cv::Mat resized;
+  cv::resize(image, resized,
+             cv::Size(parsed.metadata.resized_width, parsed.metadata.resized_height),
+             0.0, 0.0, cv::INTER_LINEAR);
+
+  const int pad_width = input_width - parsed.metadata.resized_width;
+  const int pad_height = input_height - parsed.metadata.resized_height;
+  parsed.metadata.pad_left = std::max(0, pad_width / 2);
+  parsed.metadata.pad_top = std::max(0, pad_height / 2);
+  const int pad_right = std::max(0, pad_width - parsed.metadata.pad_left);
+  const int pad_bottom = std::max(0, pad_height - parsed.metadata.pad_top);
+
+  cv::Mat letterboxed;
+  cv::copyMakeBorder(resized, letterboxed, parsed.metadata.pad_top, pad_bottom,
+                     parsed.metadata.pad_left, pad_right, cv::BORDER_CONSTANT,
+                     cv::Scalar(114, 114, 114));
+
+  cv::Mat rgb_image;
+  cv::cvtColor(letterboxed, rgb_image, cv::COLOR_BGR2RGB);
+
+  cv::Mat float_image;
+  rgb_image.convertTo(float_image, CV_32F, 1.0 / 255.0);
+
+  parsed.shape = {1, 3, input_height, input_width};
+  parsed.tensor_values.resize(static_cast<size_t>(3 * input_height * input_width));
+
+  for (int channel = 0; channel < 3; ++channel) {
+    for (int row = 0; row < input_height; ++row) {
+      for (int col = 0; col < input_width; ++col) {
+        const cv::Vec3f pixel = float_image.at<cv::Vec3f>(row, col);
+        const size_t index = static_cast<size_t>(channel * input_height * input_width +
+                                                 row * input_width + col);
+        parsed.tensor_values[index] = pixel[channel];
+      }
+    }
+  }
+
+  *prepared = std::move(parsed);
+  return Status::Ok();
+}
+
+}  // namespace internal
+}  // namespace edgevision

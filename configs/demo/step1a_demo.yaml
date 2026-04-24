@@ -1,0 +1,15 @@
+runtime:
+  backend: tensorrt
+  device_id: 0
+  enable_fp16: true
+
+model:
+  model_name: yolo11s
+  onnx_path: artifacts/models/yolo11s.onnx
+  engine_path: artifacts/engines/yolo11s_fp16.engine
+  input_width: 640
+  input_height: 640
+
+io:
+  input_image: data/coco/images/val2017/000000000139.jpg
+  output_dir: artifacts/outputs
