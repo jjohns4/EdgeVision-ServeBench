@@ -1,0 +1,18 @@
+model_name: yolo11s
+
+onnx_path: artifacts/models/yolo11s_dynamic.onnx
+engine_path: artifacts/engines/yolo11s_dynamic_fp16.engine
+
+precision: fp16
+input_name: images
+
+profile:
+  min: 1x3x320x320
+  opt: 1x3x640x640
+  max: 1x3x1280x1280
+
+runtime_contract:
+  mode: load-only
+  build_if_missing: false
+
+note: static artifacts remain separate and unchanged

@@ -17,8 +17,13 @@ def parse_args() -> argparse.Namespace:
       help="Ultralytics YOLO11s source weights. Default: yolo11s.pt")
   parser.add_argument(
       "--output",
-      default=str(repo_root / "artifacts/models/yolo11s.onnx"),
-      help="Target ONNX path. Relative paths are resolved from the repo root.")
+      default=None,
+      help="Target ONNX path. Relative paths are resolved from the repo root. "
+           "Defaults to the static artifact path unless --dynamic is set.")
+  parser.add_argument(
+      "--dynamic",
+      action="store_true",
+      help="Export a dynamic-shape ONNX artifact instead of the static default.")
   parser.add_argument(
       "--imgsz",
       type=int,
@@ -37,7 +42,13 @@ def resolve_output_path(raw_output: str) -> Path:
 
 def main() -> int:
   args = parse_args()
-  output_path = resolve_output_path(args.output)
+  repo_root = Path(__file__).resolve().parents[2]
+  default_static_output = repo_root / "artifacts/models/yolo11s.onnx"
+  default_dynamic_output = repo_root / "artifacts/models/yolo11s_dynamic.onnx"
+  output_value = args.output
+  if output_value is None:
+    output_value = str(default_dynamic_output if args.dynamic else default_static_output)
+  output_path = resolve_output_path(output_value)
 
   if args.imgsz <= 0:
     print("error: --imgsz must be positive.", file=sys.stderr)
@@ -65,6 +76,7 @@ def main() -> int:
               format="onnx",
               imgsz=args.imgsz,
               simplify=True,
+              dynamic=args.dynamic,
               project=str(export_root),
               name="yolo11s_export",
               exist_ok=True,
@@ -82,7 +94,10 @@ def main() -> int:
     print(f"error: export failed: {exc}", file=sys.stderr)
     return 1
 
-  print(f"Exported YOLO11s ONNX artifact: {output_path}")
+  if args.dynamic:
+    print(f"Exported dynamic YOLO11s ONNX artifact: {output_path}")
+  else:
+    print(f"Exported YOLO11s ONNX artifact: {output_path}")
   return 0
 
 
