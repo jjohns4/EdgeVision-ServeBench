@@ -151,6 +151,8 @@ Status AsyncRunner::RunImageList(const std::vector<std::string>& image_paths,
     return Status(StatusCode::kInvalidArgument, "Image path list is empty.");
   }
 
+  *summary = AsyncRunSummary{};
+
   const size_t queue_capacity = static_cast<size_t>(impl_->options.queue_capacity);
   BoundedBlockingQueue<ImageTask> source_queue(queue_capacity);
   BoundedBlockingQueue<PreparedPacket> prepared_queue(queue_capacity);
