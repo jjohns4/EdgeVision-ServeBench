@@ -1,4 +1,4 @@
-# Build
+# Build outputs
 build/
 cmake-build-*/
 CMakeCache.txt
@@ -15,31 +15,31 @@ __pycache__/
 *.pyc
 .venv/
 .env
+.codex
 
 # Conda
 .conda/
 conda-meta/
 
 # Artifacts
-artifacts/models/*
-artifacts/engines/*
-artifacts/outputs/*
-artifacts/logs/*
+artifacts/models/*.onnx
+artifacts/engines/*.engine
+artifacts/outputs/
+artifacts/logs/
+!artifacts/.gitkeep
 
-# Keep directory structure
-!artifacts/models/.gitkeep
-!artifacts/engines/.gitkeep
-!artifacts/outputs/.gitkeep
-!artifacts/logs/.gitkeep
+# Dataset payloads
+data/coco/
 
-# Dataset
-data/coco/images/
-data/coco/annotations/
+# Keep root data placeholder
+!data/.gitkeep
 
-# Keep optional placeholders
-!data/coco/images/.gitkeep
-!data/coco/annotations/.gitkeep
+# Media outputs
+*.mp4
+*.avi
+*.mov
+*.mkv
 
-# OS
+# OS noise
 .DS_Store
 Thumbs.db
