@@ -1,0 +1,27 @@
+runtime:
+  backend: tensorrt
+  device_id: 0
+  enable_fp16: true
+
+model:
+  model_name: yolo11s
+  onnx_path: artifacts/models/yolo11s_dynamic.onnx
+  engine_path: artifacts/engines/yolo11s_dynamic_fp16.engine
+  input_width: 640
+  input_height: 640
+
+io:
+  input_image: data/coco/images/val2017/000000000139.jpg
+  output_dir: artifacts/outputs/coco_trt_dynamic_640_full
+
+postprocess:
+  score_threshold: 0.25
+  nms_iou_threshold: 0.45
+
+eval:
+  max_images: 0
+
+coco:
+  images_dir: data/coco/images/val2017
+  annotations_json: data/coco/annotations/annotations/instances_val2017.json
+  prediction_json: artifacts/outputs/coco_trt_dynamic_640_full/instances_val2017_predictions.json
