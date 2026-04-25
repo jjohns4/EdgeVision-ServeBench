@@ -8,6 +8,7 @@
 #include <numeric>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <yaml-cpp/yaml.h>
@@ -15,6 +16,7 @@
 #include "edgevision/config.hpp"
 #include "edgevision/sync_runner.hpp"
 #include "edgevision/types.hpp"
+#include "../../src/preprocess/image_preprocessor.hpp"
 
 namespace {
 
@@ -36,6 +38,7 @@ struct BenchmarkConfig {
   std::string visualization_sink_path;
   std::string legacy_visualization_path;
   int max_images = 0;
+  bool preload_images = false;
 };
 
 void PrintUsage(const char* argv0) {
@@ -75,6 +78,11 @@ bool LoadBenchmarkConfig(const std::string& yaml_path,
     const YAML::Node eval_node = root["eval"];
     if (eval_node && eval_node["max_images"]) {
       config->max_images = eval_node["max_images"].as<int>();
+    }
+
+    const YAML::Node benchmark_options_node = root["benchmark"];
+    if (benchmark_options_node && benchmark_options_node["preload_images"]) {
+      config->preload_images = benchmark_options_node["preload_images"].as<bool>();
     }
 
     const YAML::Node io_node = root["io"];
@@ -232,6 +240,10 @@ bool WriteSummaryJson(const std::filesystem::path& output_path,
                       size_t image_count,
                       size_t total_detections,
                       double total_time_ms,
+                      const StageStats& image_load_stats,
+                      const StageStats& resize_letterbox_stats,
+                      const StageStats& normalize_chw_stats,
+                      const StageStats& tensor_pack_stats,
                       const StageStats& preprocess_stats,
                       const StageStats& inference_stats,
                       const StageStats& postprocess_stats,
@@ -260,6 +272,10 @@ bool WriteSummaryJson(const std::filesystem::path& output_path,
          << "  \"p95_latency_ms\": " << total_stats.p95_ms << ",\n"
          << "  \"fps\": " << fps << ",\n"
          << "  \"latency_ms\": {\n";
+  WriteStageStatsJson(output, "image_load", image_load_stats, true);
+  WriteStageStatsJson(output, "resize_letterbox", resize_letterbox_stats, true);
+  WriteStageStatsJson(output, "normalize_chw", normalize_chw_stats, true);
+  WriteStageStatsJson(output, "tensor_pack", tensor_pack_stats, true);
   WriteStageStatsJson(output, "preprocess", preprocess_stats, true);
   WriteStageStatsJson(output, "inference", inference_stats, true);
   WriteStageStatsJson(output, "postprocess", postprocess_stats, true);
@@ -324,6 +340,30 @@ int main(int argc, char** argv) {
         std::min(image_paths.size(), static_cast<size_t>(benchmark_config.max_images));
   }
 
+  double preload_total_ms = 0.0;
+  if (benchmark_config.preload_images) {
+    edgevision::internal::ClearPreloadedImages();
+    const auto preload_start_time = std::chrono::steady_clock::now();
+    for (size_t index = 0; index < images_to_process; ++index) {
+      const std::string image_path = image_paths[index].string();
+      cv::Mat image = cv::imread(image_path, cv::IMREAD_COLOR);
+      if (image.empty()) {
+        std::cerr << "Failed to preload image: " << image_path << "\n";
+        return 1;
+      }
+      edgevision::internal::RegisterPreloadedImage(image_path, std::move(image));
+    }
+    const auto preload_end_time = std::chrono::steady_clock::now();
+    preload_total_ms = std::chrono::duration<double, std::milli>(
+                           preload_end_time - preload_start_time)
+                           .count();
+    std::cout << "Preload finished"
+              << " | preload_images=true"
+              << " | images_preloaded=" << images_to_process
+              << " | preload_total_ms=" << std::fixed << std::setprecision(3)
+              << preload_total_ms << "\n";
+  }
+
   edgevision::SyncRunner runner;
   status = runner.Initialize(app_config);
   if (!status.ok()) {
@@ -337,13 +377,22 @@ int main(int argc, char** argv) {
             << " | images_total=" << image_paths.size()
             << " | max_images=" << benchmark_config.max_images
             << " | images_to_process=" << images_to_process
+            << " | preload_images=" << (benchmark_config.preload_images ? "true" : "false")
             << " | summary_json=" << benchmark_config.summary_json_path << "\n";
 
+  std::vector<double> image_load_latencies_ms;
+  std::vector<double> resize_letterbox_latencies_ms;
+  std::vector<double> normalize_chw_latencies_ms;
+  std::vector<double> tensor_pack_latencies_ms;
   std::vector<double> preprocess_latencies_ms;
   std::vector<double> inference_latencies_ms;
   std::vector<double> postprocess_latencies_ms;
   std::vector<double> visualization_latencies_ms;
   std::vector<double> total_latencies_ms;
+  image_load_latencies_ms.reserve(images_to_process);
+  resize_letterbox_latencies_ms.reserve(images_to_process);
+  normalize_chw_latencies_ms.reserve(images_to_process);
+  tensor_pack_latencies_ms.reserve(images_to_process);
   preprocess_latencies_ms.reserve(images_to_process);
   inference_latencies_ms.reserve(images_to_process);
   postprocess_latencies_ms.reserve(images_to_process);
@@ -363,6 +412,10 @@ int main(int argc, char** argv) {
       return 1;
     }
 
+    image_load_latencies_ms.push_back(result.timing.image_load_ms);
+    resize_letterbox_latencies_ms.push_back(result.timing.resize_letterbox_ms);
+    normalize_chw_latencies_ms.push_back(result.timing.normalize_chw_ms);
+    tensor_pack_latencies_ms.push_back(result.timing.tensor_pack_ms);
     preprocess_latencies_ms.push_back(result.timing.preprocess_ms);
     inference_latencies_ms.push_back(result.timing.inference_ms);
     postprocess_latencies_ms.push_back(result.timing.postprocess_ms);
@@ -376,6 +429,11 @@ int main(int argc, char** argv) {
     }
   }
 
+  const StageStats image_load_stats = BuildStageStats(image_load_latencies_ms);
+  const StageStats resize_letterbox_stats =
+      BuildStageStats(resize_letterbox_latencies_ms);
+  const StageStats normalize_chw_stats = BuildStageStats(normalize_chw_latencies_ms);
+  const StageStats tensor_pack_stats = BuildStageStats(tensor_pack_latencies_ms);
   const StageStats preprocess_stats = BuildStageStats(preprocess_latencies_ms);
   const StageStats inference_stats = BuildStageStats(inference_latencies_ms);
   const StageStats postprocess_stats = BuildStageStats(postprocess_latencies_ms);
@@ -389,9 +447,10 @@ int main(int argc, char** argv) {
 
   const std::filesystem::path summary_json_path(benchmark_config.summary_json_path);
   if (!WriteSummaryJson(summary_json_path, app_config, total_latencies_ms.size(),
-                        total_detections, total_time_ms, preprocess_stats,
-                        inference_stats, postprocess_stats, visualization_stats,
-                        total_stats, fps)) {
+                        total_detections, total_time_ms, image_load_stats,
+                        resize_letterbox_stats, normalize_chw_stats,
+                        tensor_pack_stats, preprocess_stats, inference_stats,
+                        postprocess_stats, visualization_stats, total_stats, fps)) {
     std::cerr << "Failed to write benchmark summary JSON: "
               << summary_json_path << "\n";
     return 1;
@@ -407,12 +466,19 @@ int main(int argc, char** argv) {
     std::filesystem::remove(benchmark_config.legacy_visualization_path, remove_error);
   }
 
+  edgevision::internal::ClearPreloadedImages();
+
   std::cout << "Benchmark finished"
             << " | backend=" << app_config.runtime.backend
             << " | model_name=" << app_config.model.model_name
             << " | image_count=" << total_latencies_ms.size()
             << " | total_detections=" << total_detections
             << " | total_time_ms=" << std::fixed << std::setprecision(3) << total_time_ms
+            << " | preload_total_ms=" << preload_total_ms
+            << " | image_load_mean_ms=" << image_load_stats.mean_ms
+            << " | resize_letterbox_mean_ms=" << resize_letterbox_stats.mean_ms
+            << " | normalize_chw_mean_ms=" << normalize_chw_stats.mean_ms
+            << " | tensor_pack_mean_ms=" << tensor_pack_stats.mean_ms
             << " | preprocess_mean_ms=" << preprocess_stats.mean_ms
             << " | inference_mean_ms=" << inference_stats.mean_ms
             << " | postprocess_mean_ms=" << postprocess_stats.mean_ms

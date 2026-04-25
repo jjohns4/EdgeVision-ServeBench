@@ -2,14 +2,19 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <mutex>
 #include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include "edgevision/types.hpp"
 #include "edgevision/status.hpp"
 
 namespace edgevision {
@@ -32,19 +37,67 @@ struct PreparedInput {
   std::vector<float> tensor_values;
   PreprocessMetadata metadata;
   cv::Mat original_image;
+  TimingProfile timing;
 };
 
-inline Status LoadAndPreprocessImage(const std::string& image_path,
-                                     int input_width,
-                                     int input_height,
-                                     PreparedInput* prepared) {
+inline std::unordered_map<std::string, cv::Mat>& PreloadedImageCache() {
+  static auto* cache = new std::unordered_map<std::string, cv::Mat>();
+  return *cache;
+}
+
+inline std::mutex& PreloadedImageCacheMutex() {
+  static auto* mutex = new std::mutex();
+  return *mutex;
+}
+
+inline void ClearPreloadedImages() {
+  std::lock_guard<std::mutex> lock(PreloadedImageCacheMutex());
+  PreloadedImageCache().clear();
+}
+
+inline void RegisterPreloadedImage(const std::string& image_path, cv::Mat image) {
+  if (image_path.empty() || image.empty()) {
+    return;
+  }
+
+  std::lock_guard<std::mutex> lock(PreloadedImageCacheMutex());
+  PreloadedImageCache()[image_path] = std::move(image);
+}
+
+inline bool TryGetPreloadedImage(const std::string& image_path, cv::Mat* image) {
+  if (image == nullptr || image_path.empty()) {
+    return false;
+  }
+
+  std::lock_guard<std::mutex> lock(PreloadedImageCacheMutex());
+  const auto it = PreloadedImageCache().find(image_path);
+  if (it == PreloadedImageCache().end()) {
+    return false;
+  }
+
+  *image = it->second;
+  return true;
+}
+
+inline double DurationMs(std::chrono::steady_clock::time_point start_time,
+                         std::chrono::steady_clock::time_point end_time) {
+  return std::chrono::duration<double, std::milli>(end_time - start_time).count();
+}
+
+inline Status PreprocessLoadedImage(const cv::Mat& image,
+                                    const std::string& image_path,
+                                    int input_width,
+                                    int input_height,
+                                    double image_load_ms,
+                                    PreparedInput* prepared) {
   if (prepared == nullptr) {
     return Status(StatusCode::kInvalidArgument,
                   "PreparedInput output pointer is null.");
   }
 
-  if (image_path.empty()) {
-    return Status(StatusCode::kInvalidArgument, "Input image path is empty.");
+  if (image.empty()) {
+    return Status(StatusCode::kNotFound,
+                  "Failed to load input image: " + image_path);
   }
 
   if (input_width <= 0 || input_height <= 0) {
@@ -52,14 +105,9 @@ inline Status LoadAndPreprocessImage(const std::string& image_path,
                   "Model input size must be positive.");
   }
 
-  cv::Mat image = cv::imread(image_path, cv::IMREAD_COLOR);
-  if (image.empty()) {
-    return Status(StatusCode::kNotFound,
-                  "Failed to load input image: " + image_path);
-  }
-
+  const auto preprocess_start_time = std::chrono::steady_clock::now();
   PreparedInput parsed;
-  parsed.original_image = image.clone();
+  parsed.original_image = image;
   parsed.metadata.original_width = image.cols;
   parsed.metadata.original_height = image.rows;
   parsed.metadata.input_width = input_width;
@@ -76,6 +124,7 @@ inline Status LoadAndPreprocessImage(const std::string& image_path,
   parsed.metadata.resized_height =
       std::max(1, static_cast<int>(std::round(image.rows * parsed.metadata.scale)));
 
+  const auto resize_letterbox_start_time = std::chrono::steady_clock::now();
   cv::Mat resized;
   cv::resize(image, resized,
              cv::Size(parsed.metadata.resized_width, parsed.metadata.resized_height),
@@ -92,13 +141,21 @@ inline Status LoadAndPreprocessImage(const std::string& image_path,
   cv::copyMakeBorder(resized, letterboxed, parsed.metadata.pad_top, pad_bottom,
                      parsed.metadata.pad_left, pad_right, cv::BORDER_CONSTANT,
                      cv::Scalar(114, 114, 114));
+  const auto resize_letterbox_end_time = std::chrono::steady_clock::now();
+  parsed.timing.resize_letterbox_ms =
+      DurationMs(resize_letterbox_start_time, resize_letterbox_end_time);
 
+  const auto normalize_chw_start_time = std::chrono::steady_clock::now();
   cv::Mat rgb_image;
   cv::cvtColor(letterboxed, rgb_image, cv::COLOR_BGR2RGB);
 
   cv::Mat float_image;
   rgb_image.convertTo(float_image, CV_32F, 1.0 / 255.0);
+  const auto normalize_chw_end_time = std::chrono::steady_clock::now();
+  parsed.timing.normalize_chw_ms =
+      DurationMs(normalize_chw_start_time, normalize_chw_end_time);
 
+  const auto tensor_pack_start_time = std::chrono::steady_clock::now();
   parsed.shape = {1, 3, input_height, input_width};
   parsed.tensor_values.resize(static_cast<size_t>(3 * input_height * input_width));
 
@@ -112,9 +169,49 @@ inline Status LoadAndPreprocessImage(const std::string& image_path,
       }
     }
   }
+  const auto tensor_pack_end_time = std::chrono::steady_clock::now();
+  parsed.timing.tensor_pack_ms =
+      DurationMs(tensor_pack_start_time, tensor_pack_end_time);
+
+  const auto preprocess_end_time = std::chrono::steady_clock::now();
+  parsed.timing.image_load_ms = image_load_ms;
+  parsed.timing.preprocess_ms =
+      DurationMs(preprocess_start_time, preprocess_end_time) + image_load_ms;
 
   *prepared = std::move(parsed);
   return Status::Ok();
+}
+
+inline Status LoadAndPreprocessImage(const std::string& image_path,
+                                     int input_width,
+                                     int input_height,
+                                     PreparedInput* prepared) {
+  if (prepared == nullptr) {
+    return Status(StatusCode::kInvalidArgument,
+                  "PreparedInput output pointer is null.");
+  }
+
+  if (image_path.empty()) {
+    return Status(StatusCode::kInvalidArgument, "Input image path is empty.");
+  }
+
+  cv::Mat image;
+  if (TryGetPreloadedImage(image_path, &image)) {
+    return PreprocessLoadedImage(image, image_path, input_width, input_height, 0.0,
+                                 prepared);
+  }
+
+  const auto image_load_start_time = std::chrono::steady_clock::now();
+  image = cv::imread(image_path, cv::IMREAD_COLOR);
+  const auto image_load_end_time = std::chrono::steady_clock::now();
+  const double image_load_ms = DurationMs(image_load_start_time, image_load_end_time);
+  if (image.empty()) {
+    return Status(StatusCode::kNotFound,
+                  "Failed to load input image: " + image_path);
+  }
+
+  return PreprocessLoadedImage(image, image_path, input_width, input_height,
+                               image_load_ms, prepared);
 }
 
 }  // namespace internal

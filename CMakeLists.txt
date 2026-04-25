@@ -145,6 +145,7 @@ target_link_libraries(ev_export_coco_ort
 add_executable(ev_benchmark
   apps/ev_benchmark/main.cpp)
 
+target_include_directories(ev_benchmark PRIVATE "${OpenCV_INCLUDE_DIRS}")
 target_link_libraries(ev_benchmark
   PRIVATE
     edgevision_sdk

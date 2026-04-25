@@ -19,6 +19,10 @@ struct Detection {
 };
 
 struct TimingProfile {
+  double image_load_ms = 0.0;
+  double resize_letterbox_ms = 0.0;
+  double normalize_chw_ms = 0.0;
+  double tensor_pack_ms = 0.0;
   double preprocess_ms = 0.0;
   double inference_ms = 0.0;
   double postprocess_ms = 0.0;

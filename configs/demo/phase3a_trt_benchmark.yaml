@@ -27,3 +27,4 @@ coco:
 
 benchmark:
   summary_json: artifacts/logs/benchmark/trt_benchmark_summary.json
+  preload_images: false

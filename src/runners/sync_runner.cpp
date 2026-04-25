@@ -91,15 +91,16 @@ Status SyncRunner::Run(const InputFrame& input, FrameResult* result) {
   const auto total_start_time = std::chrono::steady_clock::now();
 
   internal::PreparedInput prepared;
-  const auto preprocess_start_time = std::chrono::steady_clock::now();
   Status status = internal::LoadAndPreprocessImage(
       source_path, impl_->config.model.input_width, impl_->config.model.input_height, &prepared);
-  const auto preprocess_end_time = std::chrono::steady_clock::now();
-  result->timing.preprocess_ms =
-      DurationMs(preprocess_start_time, preprocess_end_time);
   if (!status.ok()) {
     return status;
   }
+  result->timing.image_load_ms = prepared.timing.image_load_ms;
+  result->timing.resize_letterbox_ms = prepared.timing.resize_letterbox_ms;
+  result->timing.normalize_chw_ms = prepared.timing.normalize_chw_ms;
+  result->timing.tensor_pack_ms = prepared.timing.tensor_pack_ms;
+  result->timing.preprocess_ms = prepared.timing.preprocess_ms;
 
   const std::vector<int64_t> input_shape(prepared.shape.begin(), prepared.shape.end());
   internal::InferenceTensorOutput output;
