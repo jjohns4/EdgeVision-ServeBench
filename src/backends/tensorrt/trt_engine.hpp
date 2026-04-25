@@ -288,6 +288,11 @@ class TrtEngineRunner {
                     "TensorRT input tensor shape must be 4D.");
     }
 
+    if (input_shape[0] != 1) {
+      return Status(StatusCode::kInvalidArgument,
+                    "TensorRT dynamic runtime only supports batch size 1.");
+    }
+
     const nvinfer1::Dims requested_input_dims = MakeDims(input_shape);
     const nvinfer1::Dims engine_input_dims =
         engine_->getTensorShape(input_tensor_name_.c_str());
