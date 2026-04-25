@@ -104,7 +104,8 @@ target_link_libraries(edgevision_onnxruntime INTERFACE "${ONNXRUNTIME_LIBRARY}")
 
 add_library(edgevision_sdk
   src/core/config.cpp
-  src/runners/sync_runner.cpp)
+  src/runners/sync_runner.cpp
+  src/runners/async_runner.cpp)
 
 target_include_directories(edgevision_sdk
   PUBLIC
@@ -151,7 +152,15 @@ target_link_libraries(ev_benchmark
     edgevision_sdk
     yaml-cpp)
 
-set_target_properties(edgevision_sdk ev_detect_image ev_export_coco ev_export_coco_ort ev_benchmark PROPERTIES
+add_executable(ev_async_benchmark
+  apps/ev_async_benchmark/main.cpp)
+
+target_link_libraries(ev_async_benchmark
+  PRIVATE
+    edgevision_sdk
+    yaml-cpp)
+
+set_target_properties(edgevision_sdk ev_detect_image ev_export_coco ev_export_coco_ort ev_benchmark ev_async_benchmark PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
 
 message(STATUS "TensorRT include: ${TENSORRT_INCLUDE_DIR}")
