@@ -145,31 +145,28 @@ inline Status PreprocessLoadedImage(const cv::Mat& image,
   parsed.timing.resize_letterbox_ms =
       DurationMs(resize_letterbox_start_time, resize_letterbox_end_time);
 
-  const auto normalize_chw_start_time = std::chrono::steady_clock::now();
-  cv::Mat rgb_image;
-  cv::cvtColor(letterboxed, rgb_image, cv::COLOR_BGR2RGB);
-
-  cv::Mat float_image;
-  rgb_image.convertTo(float_image, CV_32F, 1.0 / 255.0);
-  const auto normalize_chw_end_time = std::chrono::steady_clock::now();
-  parsed.timing.normalize_chw_ms =
-      DurationMs(normalize_chw_start_time, normalize_chw_end_time);
-
   const auto tensor_pack_start_time = std::chrono::steady_clock::now();
   parsed.shape = {1, 3, input_height, input_width};
   parsed.tensor_values.resize(static_cast<size_t>(3 * input_height * input_width));
 
-  for (int channel = 0; channel < 3; ++channel) {
-    for (int row = 0; row < input_height; ++row) {
-      for (int col = 0; col < input_width; ++col) {
-        const cv::Vec3f pixel = float_image.at<cv::Vec3f>(row, col);
-        const size_t index = static_cast<size_t>(channel * input_height * input_width +
-                                                 row * input_width + col);
-        parsed.tensor_values[index] = pixel[channel];
-      }
+  const size_t plane_size = static_cast<size_t>(input_height * input_width);
+  const float normalize_scale = 1.0F / 255.0F;
+  for (int row = 0; row < input_height; ++row) {
+    const cv::Vec3b* src_row = letterboxed.ptr<cv::Vec3b>(row);
+    const size_t row_offset = static_cast<size_t>(row) * static_cast<size_t>(input_width);
+    for (int col = 0; col < input_width; ++col) {
+      const cv::Vec3b& pixel = src_row[col];
+      const size_t base_index = row_offset + static_cast<size_t>(col);
+      parsed.tensor_values[base_index] =
+          static_cast<float>(pixel[2]) * normalize_scale;
+      parsed.tensor_values[plane_size + base_index] =
+          static_cast<float>(pixel[1]) * normalize_scale;
+      parsed.tensor_values[2 * plane_size + base_index] =
+          static_cast<float>(pixel[0]) * normalize_scale;
     }
   }
   const auto tensor_pack_end_time = std::chrono::steady_clock::now();
+  parsed.timing.normalize_chw_ms = 0.0;
   parsed.timing.tensor_pack_ms =
       DurationMs(tensor_pack_start_time, tensor_pack_end_time);
 
