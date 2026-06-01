@@ -21,6 +21,11 @@ __pycache__/
 .conda/
 conda-meta/
 
+# Local metadata / reference assets
+.codex
+yolo11s.onnx
+yolo11s.pt
+
 # Artifacts
 artifacts/models/
 artifacts/models/*.onnx
@@ -34,8 +39,8 @@ artifacts/.gitkeep
 # Dataset payloads
 data/coco/
 
-# Keep root data placeholder
-!data/.gitkeep
+# Keep root data placeholder out of git
+data/.gitkeep
 
 # Repo-local docs and helper scripts are not tracked
 docs/

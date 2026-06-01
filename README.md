@@ -6,15 +6,6 @@ EdgeVision-ServeBench 基于 C++17 / CMake / OpenCV / ONNX Runtime / TensorRT �
 
 项目使用 YOLO11s 与 COCO val2017 作为参考负载，用于稳定复现和观测 TensorRT / ONNX Runtime 在不同并发、worker、batch 配置下的推理性能与服务行为。
 
-## 项目定位
-
-EdgeVision-ServeBench 关注小模型视觉推理的工程化部署与性能分析，目标用户包括：
-
-* 模型部署工程师：验证 ONNX / TensorRT engine 在本地服务中的真实表现；
-* 算法工程师：分析模型推理链路中 preprocess、inference、postprocess 的耗时结构；
-* AI 工程化学习者：理解推理服务中的 request queue、worker pool、timeout、metrics、micro-batching 等关键机制。
-
-项目重点不在“支持更多模型”，而在于把一个视觉模型部署链路做成可运行、可压测、可观测、可复现、可解释的工程系统。
 
 ## 核心能力
 
