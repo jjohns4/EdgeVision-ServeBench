@@ -1,351 +1,338 @@
-# EdgeVision-SDK
+# EdgeVision-ServeBench
 
-EdgeVision-SDK 是一个基于 C++17 / CMake 的视觉推理 SDK，围绕 YOLO11s 目标检测模型，提供从 ONNX 模型导出、TensorRT engine 构建、双后端推理、COCO 正确性验证、阶段级 profiling、dynamic shape benchmark 到异步流水线吞吐对比的完整工程闭环。
+面向视觉模型部署场景的 C++ 推理服务 Runtime、性能压测与可观测系统。
 
-项目主路径以 TensorRT FP16 推理为核心，同时提供 ONNX Runtime 后端作为一致性验证与对照基线。SDK 面向 Linux x86 + NVIDIA GPU 环境，强调可编译、可运行、可 benchmark、可复现和可展示。
+EdgeVision-ServeBench 基于 C++17 / CMake / OpenCV / ONNX Runtime / TensorRT 构建，围绕视觉模型从离线推理到本地服务化运行的完整流程，提供推理后端封装、HTTP 推理服务、请求队列、Worker Pool、可选 Micro-batching、请求级延迟拆解、服务压测和实验报告输出能力。
 
----
+项目使用 YOLO11s 与 COCO val2017 作为参考负载，用于稳定复现和观测 TensorRT / ONNX Runtime 在不同并发、worker、batch 配置下的推理性能与服务行为。
 
-## 核心亮点
+## 项目定位
 
-- **统一 C++ SDK API**  
-  通过 `SyncRunner` 封装单图同步推理流程，通过 `AsyncRunner` 封装图片序列异步流水线流程，CLI 示例程序基于同一套配置系统运行。
+EdgeVision-ServeBench 关注小模型视觉推理的工程化部署与性能分析，目标用户包括：
 
-- **ONNX Runtime / TensorRT 双后端**  
-  同一套 YAML 配置和 SDK 调用入口支持 ONNX Runtime 与 TensorRT 后端切换，便于进行正确性验证、性能对比和 backend consistency 检查。
+* 模型部署工程师：验证 ONNX / TensorRT engine 在本地服务中的真实表现；
+* 算法工程师：分析模型推理链路中 preprocess、inference、postprocess 的耗时结构；
+* AI 工程化学习者：理解推理服务中的 request queue、worker pool、timeout、metrics、micro-batching 等关键机制。
 
-- **可复现模型工件链路**  
-  提供 YOLO11s ONNX 导出脚本、TensorRT static FP16 engine 构建脚本、dynamic ONNX 导出脚本与 dynamic FP16 engine 构建脚本。
+项目重点不在“支持更多模型”，而在于把一个视觉模型部署链路做成可运行、可压测、可观测、可复现、可解释的工程系统。
 
-- **COCO val2017 正确性验证**  
-  提供 COCO prediction JSON 导出工具和 COCOeval wrapper，用于验证 ONNX Runtime、TensorRT static engine、TensorRT dynamic engine 的检测正确性。
+## 核心能力
 
-- **阶段级 profiling**  
-  benchmark 输出拆分为 image load、resize / letterbox、tensor pack、inference、postprocess、visualization 和 total latency，便于定位 pipeline 瓶颈。
+### 1. 双后端推理链路
 
-- **TensorRT runtime hot-path 优化**  
-  TensorRT backend 复用持久化 device input / output buffers，将 GPU buffer 生命周期从每帧推理热路径中移出，降低 runtime overhead。
+* 支持 ONNX Runtime 与 TensorRT 两类推理后端；
+* 支持 TensorRT FP16 engine 加载、dynamic shape、device buffer 复用；
+* 支持单图推理 sanity check；
+* 支持离线同步 benchmark 与异步流水线 benchmark；
+* 输出 preprocess / inference / postprocess / total latency 等阶段级 profiling 结果。
 
-- **CPU tensor packing 热路径优化**  
-  将 BGR→RGB、归一化和 HWC→CHW 打包融合为一次基于行指针的 CPU 遍历，减少中间 `cv::Mat`、`convertTo` 和 `Mat::at<>` 热路径访问。
+### 2. 本地推理服务 Runtime
 
-- **TensorRT dynamic shape 支持**  
-  单个 dynamic FP16 engine 覆盖 320 / 640 / 1280 三种输入尺寸，runtime 根据配置设置 input shape，并在 shape binding 后解析 output shape。
+`ev_serve` 提供轻量 HTTP 推理服务，支持：
 
-- **AsyncRunner 异步流水线**  
-  基于 C++ 线程、条件变量与 bounded queue 实现 source → preprocess → TensorRT infer / postprocess → sink 的多帧流水线，提高图片序列吞吐能力。
+* `GET /health`：服务健康检查；
+* `GET /version`：后端、模型、输入尺寸信息；
+* `POST /v1/infer`：单图推理请求；
+* `GET /metrics`：服务计数器、延迟均值、队列状态、batch 统计信息。
 
----
+服务端实现了有界请求队列、请求超时、队列满拒绝、错误请求处理和 request-level latency breakdown。
 
-## 项目结构
+### 3. Worker Pool 并发实验
+
+服务支持 `workers=1/2/4` 配置。每个 worker 独立持有自己的 `SyncRunner`、TensorRT execution context、CUDA stream 和 device buffer，避免多个线程共享 TensorRT mutable runtime state。
+
+配合 `ev_bench_client` 与 `worker_pool_report.py`，可以分析不同 worker 数下的：
+
+* QPS；
+* P50 / P95 / P99；
+* queue wait；
+* failure rate；
+* timeout / queue full；
+* worker 扩展收益与尾延迟波动。
+
+### 4. 可选 Micro-batching 吞吐模式
+
+服务支持显式开启 worker-local micro-batching。该模式使用 batch-capable TensorRT engine 与真实 `RunBatch()`，将多个 HTTP 小请求在 `max_batch_size / max_wait_ms` 约束下合并为一次 batch inference。
+
+该能力用于分析吞吐优先场景下的 trade-off：
+
+* 高并发下 batch size 是否能接近 max batch size；
+* batch_wait 对 P95 / P99 的影响；
+* QPS 是否提升；
+* queue_wait 与 batch_wait 如何变化；
+* micro-batching 是否适合当前 workload。
+
+当前版本将 micro-batching 作为显式启用的吞吐模式，默认服务路径保持低延迟单请求语义。
+
+### 5. Benchmark 与报告体系
+
+所有运行结果统一输出到 `artifacts/runs/`，每次实验生成独立 run directory，常见文件包括：
 
 ```text
-include/edgevision/          SDK 公共头文件
-src/core/                    配置解析与内部通用结构
-src/preprocess/              图像读取、letterbox、tensor packing
-src/postprocess/             YOLO 后处理、NMS、可视化
-src/backends/onnxruntime/    ONNX Runtime backend
-src/backends/tensorrt/       TensorRT backend
-src/runners/                 SyncRunner / AsyncRunner
-apps/                        CLI 示例程序
-configs/                     YAML 配置
-tools/export/                ONNX 导出与 TensorRT engine 构建脚本
-tools/eval/                  COCOeval、benchmark 对比与 summary 校验脚本
-docs/                        架构说明与结果汇总
-artifacts/                   本地生成的模型、engine、日志和输出
-data/                        本地数据集目录
+summary.json
+latency.csv
+comparison.csv
+report.md
 ```
 
----
+其中：
 
-## 环境要求
+* `summary.json` 用于记录本次运行的结构化摘要；
+* `latency.csv` 用于请求级延迟分析；
+* `comparison.csv` 用于多配置横向对比；
+* `report.md` 用于人工阅读和实验复盘。
 
-推荐环境：
+支持的报告工具包括：
 
-- Ubuntu 22.04
-- NVIDIA GPU
-- CMake 3.22+
-- OpenCV 4.x
-- TensorRT 10.x
-- ONNX Runtime C++ API
-- Python 3.10+
-- pycocotools
+* `benchmark_matrix.py`：离线 benchmark 矩阵报告；
+* `worker_pool_report.py`：workers=1/2/4 对比报告；
+* `microbatch_report.py`：no-batch 与 micro-batch 对比报告。
 
-示例环境变量：
+## 系统工作流
 
-```bash
-export TENSORRT_ROOT=$HOME/opt/TensorRT-10.11.0.33
-export TENSORRT_LIB_DIR=$TENSORRT_ROOT/targets/x86_64-linux-gnu/lib
+### 离线 Benchmark Workflow
 
-export ONNXRUNTIME_ROOT=$HOME/opt/onnxruntime
-export ONNXRUNTIME_LIB_DIR=$ONNXRUNTIME_ROOT/lib
-
-export LD_LIBRARY_PATH=$TENSORRT_LIB_DIR:$ONNXRUNTIME_LIB_DIR:$LD_LIBRARY_PATH
+```text
+配置 ONNX / TensorRT engine
+→ ev_detect_image 单图验证
+→ ev_benchmark 同步 benchmark
+→ ev_async_benchmark 异步流水线 benchmark
+→ 输出 stage latency 与 report.md
 ```
 
----
+### Service Benchmark Workflow
 
-## 构建
+```text
+启动 ev_serve
+→ curl /health /version /v1/infer /metrics
+→ ev_bench_client 发起请求级压测
+→ 记录 QPS、P50/P95/P99、queue wait、失败率
+→ 生成 latency.csv 与 report.md
+```
+
+### Worker Pool Experiment Workflow
+
+```text
+workers=1 / 2 / 4 分别启动服务
+→ 使用相同 bench_client_sweep 配置压测
+→ worker_pool_report.py 汇总
+→ 分析 queue wait、吞吐、尾延迟和稳定性
+```
+
+### Micro-batching Experiment Workflow
+
+```text
+构建 batch-capable TensorRT engine
+→ ev_batch_sanity 验证 batch=1/2/4 输出语义
+→ 启动 micro-batch 服务
+→ ev_bench_client 压测
+→ microbatch_report.py 对比 no-batch 与 micro-batch
+→ 分析 batch_wait、batch size 分布、QPS 与尾延迟
+```
+
+## 快速开始
+
+### 1. 构建项目
 
 ```bash
 cmake -S . -B build
 cmake --build build -j4
 ```
 
-构建完成后，主要 CLI 程序位于：
+如果遇到 CMake cache source path mismatch，可清理旧 build 目录后重新构建：
+
+```bash
+rm -rf build
+cmake -S . -B build
+cmake --build build -j4
+```
+
+### 2. 单图推理验证
+
+```bash
+./build/bin/ev_detect_image configs/examples/trt_detect_image.yaml
+```
+
+### 3. 离线同步 Benchmark
+
+```bash
+./build/bin/ev_benchmark configs/benchmark/trt_sync_640.yaml
+```
+
+### 4. 离线异步 Benchmark
+
+```bash
+./build/bin/ev_async_benchmark configs/benchmark/trt_async_50.yaml
+```
+
+### 5. 启动本地推理服务
+
+```bash
+./build/bin/ev_serve configs/service/trt_service.yaml
+```
+
+另一个终端验证服务：
+
+```bash
+curl http://127.0.0.1:8080/health
+curl http://127.0.0.1:8080/version
+
+curl -s -X POST http://127.0.0.1:8080/v1/infer \
+  -H "Content-Type: application/json" \
+  -d '{"image_path":"data/coco/images/val2017/000000000139.jpg"}'
+
+curl http://127.0.0.1:8080/metrics
+```
+
+### 6. 服务压测
+
+Smoke benchmark：
+
+```bash
+./build/bin/ev_bench_client configs/service/bench_client_smoke.yaml
+```
+
+Concurrency sweep：
+
+```bash
+./build/bin/ev_bench_client configs/service/bench_client_sweep.yaml
+```
+
+### 7. Worker Pool 实验
+
+分别启动不同 worker 配置：
+
+```bash
+./build/bin/ev_serve configs/service/trt_service.yaml
+./build/bin/ev_serve configs/service/trt_service_workers2.yaml
+./build/bin/ev_serve configs/service/trt_service_workers4.yaml
+```
+
+每次启动后运行：
+
+```bash
+./build/bin/ev_bench_client configs/service/bench_client_sweep.yaml
+```
+
+生成 workers 对比报告：
+
+```bash
+python3 tools/report/worker_pool_report.py \
+  --run workers1=artifacts/runs/<workers1_service_sweep> \
+  --run workers2=artifacts/runs/<workers2_service_sweep> \
+  --run workers4=artifacts/runs/<workers4_service_sweep> \
+  --name worker_pool_yolo11s_trt
+```
+
+### 8. Micro-batching 实验
+
+先构建 batch-capable TensorRT engine：
+
+```bash
+tools/export/build_yolo11s_dynamic_b4_trt_engine.sh
+```
+
+验证 batch inference：
+
+```bash
+./build/bin/ev_batch_sanity configs/batch/yolo11s_batch_sanity.yaml
+```
+
+启动 micro-batch 服务：
+
+```bash
+./build/bin/ev_serve configs/service/trt_service_microbatch.yaml
+```
+
+运行压测：
+
+```bash
+./build/bin/ev_bench_client configs/service/bench_client_sweep.yaml
+```
+
+生成 no-batch / micro-batch 对比报告：
+
+```bash
+python3 tools/report/microbatch_report.py \
+  --no-batch artifacts/runs/<no_batch_service_sweep> \
+  --micro-batch artifacts/runs/<micro_batch_service_sweep> \
+  --name yolo11s_trt_microbatch
+```
+
+## 配置目录
 
 ```text
-build/bin/ev_detect_image
-build/bin/ev_export_coco
-build/bin/ev_benchmark
-build/bin/ev_async_benchmark
+configs/examples/
+  trt_detect_image.yaml
+  ort_detect_image.yaml
+
+configs/benchmark/
+  trt_sync_640.yaml
+  trt_preload_640.yaml
+  trt_dynamic_320.yaml
+  trt_dynamic_640.yaml
+  trt_dynamic_1280.yaml
+  trt_async_50.yaml
+
+configs/service/
+  trt_service.yaml
+  trt_service_workers2.yaml
+  trt_service_workers4.yaml
+  trt_service_microbatch.yaml
+  bench_client_smoke.yaml
+  bench_client_sweep.yaml
+
+configs/batch/
+  yolo11s_batch_sanity.yaml
 ```
 
----
-
-## 模型与 engine 工件
-
-### 导出 YOLO11s ONNX
-
-```bash
-python3 tools/export/export_yolo11s_onnx.py
-```
-
-生成：
+## 输出目录
 
 ```text
-artifacts/models/yolo11s.onnx
+artifacts/
+  engines/        # TensorRT engine，本地生成
+  models/         # ONNX 模型，本地生成或放置
+  runs/           # benchmark 和 service run 输出
+  logs/           # 运行日志
+  outputs/        # 可视化或中间输出
 ```
 
-### 构建 TensorRT static FP16 engine
-
-```bash
-bash tools/export/build_yolo11s_trt_engine.sh
-```
-
-生成：
+`artifacts/runs/` 下的实验结果通常包含：
 
 ```text
-artifacts/engines/yolo11s_fp16.engine
+summary.json
+latency.csv
+comparison.csv
+report.md
 ```
 
-### 导出 dynamic ONNX
+建议先阅读 `report.md`，再使用 `summary.json`、`latency.csv` 或 `comparison.csv` 做进一步分析。
 
-```bash
-python3 tools/export/export_yolo11s_onnx.py --dynamic
-```
+## 失败处理示例
 
-生成：
+服务端对常见失败场景提供明确返回或启动期校验：
 
-```text
-artifacts/models/yolo11s_dynamic.onnx
-```
+| 场景                                       | 系统行为           |
+| ---------------------------------------- | -------------- |
+| image_path 不存在                           | HTTP 400       |
+| JSON 缺失 image_path                       | HTTP 400       |
+| 请求队列满                                    | HTTP 503       |
+| 请求等待超时                                   | HTTP 504       |
+| TensorRT engine 加载失败                     | 服务启动失败并返回非零退出码 |
+| 非 batch-capable engine 启用 micro-batching | 启动期 fail fast  |
+| workers>1 与 micro-batching 同时启用          | 启动期拒绝          |
+| 非法 workers 配置                            | 配置校验失败         |
 
-### 构建 TensorRT dynamic FP16 engine
 
-```bash
-bash tools/export/build_yolo11s_dynamic_trt_engine.sh
-```
+## 实验结论摘要
 
-生成：
+在当前 YOLO11s / TensorRT 参考负载下，实验结果体现出以下现象：
 
-```text
-artifacts/engines/yolo11s_dynamic_fp16.engine
-```
+1. **Worker Pool 能缓解 single-worker 下的排队瓶颈。**
+   当并发升高时，单 worker 服务的 queue wait 会明显增加；增加 worker 后，高并发下 queue wait 下降，QPS 有提升。但提升并非线性，尾延迟仍会受到 GPU 调度、CPU 线程调度和系统负载影响。
 
-dynamic profile：
+2. **Micro-batching 能真实形成 batch，并提供吞吐优先分析路径。**
+   在并发足够时，batch size 能接近 max batch size，batch_wait 明显降低；低并发时 batch 不容易填满，会引入接近 max_wait_ms 的等待。因此 micro-batching 更适合作为吞吐优先模式，而不是默认低延迟路径。
 
-```text
-min: 1x3x320x320
-opt: 1x3x640x640
-max: 1x3x1280x1280
-```
-
----
-
-## 单图推理
-
-### ONNX Runtime
-
-```bash
-./build/bin/ev_detect_image configs/demo/ort_demo.yaml
-```
-
-### TensorRT static FP16
-
-```bash
-./build/bin/ev_detect_image configs/demo/trt_demo.yaml
-```
-
-### TensorRT dynamic shape
-
-```bash
-./build/bin/ev_detect_image configs/demo/trt_dynamic_320_demo.yaml
-./build/bin/ev_detect_image configs/demo/trt_dynamic_640_demo.yaml
-./build/bin/ev_detect_image configs/demo/trt_dynamic_1280_demo.yaml
-```
-
----
-
-## COCO 正确性验证
-
-### 导出 prediction JSON
-
-```bash
-./build/bin/ev_export_coco configs/demo/ort_coco_eval_full.yaml
-./build/bin/ev_export_coco configs/demo/trt_coco_eval_full.yaml
-./build/bin/ev_export_coco configs/demo/trt_dynamic_640_coco_eval_full.yaml
-```
-
-### 运行 COCOeval
-
-```bash
-python3 tools/eval/eval_coco_detection.py \
-  --annotations data/coco/annotations/annotations/instances_val2017.json \
-  --predictions artifacts/outputs/coco_trt_full/instances_val2017_predictions.json
-```
-
-代表性 TensorRT static 640 full COCO 结果：
-
-```text
-AP@[0.50:0.95] = 0.4058
-AP@0.50        = 0.5384
-AP@0.75        = 0.4398
-AP_small       = 0.2050
-AP_medium      = 0.4490
-AP_large       = 0.5939
-AR@100         = 0.4622
-```
-
----
-
-## Benchmark
-
-### ONNX Runtime / TensorRT static benchmark
-
-```bash
-./build/bin/ev_benchmark configs/demo/ort_benchmark.yaml
-./build/bin/ev_benchmark configs/demo/trt_benchmark.yaml
-```
-
-### 预加载 benchmark
-
-```bash
-./build/bin/ev_benchmark configs/demo/trt_preload_benchmark.yaml
-```
-
-预加载模式用于隔离 image load / JPEG decode 开销，便于观察纯 preprocess、inference 与 postprocess 的耗时组成。
-
----
-
-## TensorRT dynamic shape benchmark
-
-```bash
-./build/bin/ev_benchmark configs/demo/trt_dynamic_320_benchmark.yaml
-./build/bin/ev_benchmark configs/demo/trt_dynamic_640_benchmark.yaml
-./build/bin/ev_benchmark configs/demo/trt_dynamic_1280_benchmark.yaml
-```
-
-生成对比表：
-
-```bash
-python3 tools/eval/compare_dynamic_shape_benchmarks.py \
-  --summary-320 artifacts/logs/benchmark/trt_dynamic_320_summary.json \
-  --summary-640 artifacts/logs/benchmark/trt_dynamic_640_summary.json \
-  --summary-1280 artifacts/logs/benchmark/trt_dynamic_1280_summary.json \
-  --output artifacts/logs/benchmark/trt_dynamic_shape_comparison.md
-```
-
-代表性结果：
-
-| Input Size | Preprocess Mean (ms) | Inference Mean (ms) | Postprocess Mean (ms) | Total Mean (ms) | FPS |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 320×320 | 2.341 | 1.762 | 0.515 | 4.621 | 216.390 |
-| 640×640 | 4.615 | 2.973 | 1.775 | 9.366 | 106.773 |
-| 1280×1280 | 14.940 | 9.121 | 7.368 | 31.442 | 31.805 |
-
----
-
-## AsyncRunner 异步流水线
-
-AsyncRunner 面向图片序列吞吐场景，内部使用 bounded queue 将 pipeline 拆为：
-
-```text
-source -> preprocess -> TensorRT infer/postprocess -> sink
-```
-
-运行 50 图 benchmark：
-
-```bash
-./build/bin/ev_benchmark configs/demo/trt_sync_benchmark_50.yaml
-./build/bin/ev_async_benchmark configs/demo/trt_async_benchmark_50.yaml
-```
-
-运行 500 图 benchmark：
-
-```bash
-./build/bin/ev_benchmark configs/demo/trt_sync_benchmark_500.yaml
-./build/bin/ev_async_benchmark configs/demo/trt_async_benchmark_500.yaml
-```
-
-生成 sync / async 对比表：
-
-```bash
-python3 tools/eval/compare_sync_async_benchmarks.py \
-  --sync-summary artifacts/logs/benchmark/trt_sync_benchmark_500_summary.json \
-  --async-summary artifacts/logs/benchmark/trt_async_benchmark_500_summary.json \
-  --output artifacts/logs/benchmark/trt_sync_async_500_comparison.md
-```
-
-验证 async summary：
-
-```bash
-python3 tools/eval/validate_async_summary.py \
-  --summary artifacts/logs/benchmark/trt_async_benchmark_500_summary.json \
-  --require-no-failures
-```
-
-代表性 500 图结果：
-
-| Mode | Images | Total Detections | Wall Time (ms) | FPS / Throughput FPS | Speedup |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| SyncRunner | 500 | 2893 | 4309.55 | 116.02 | 1.00× |
-| AsyncRunner | 500 | 2893 | 2673.22 | 187.04 | 1.61× |
-
-AsyncRunner 提升的是多帧吞吐能力；单帧 stage latency 与 pipeline wall-clock throughput 是两个独立指标。
-
----
-
-## 性能优化摘要
-
-### CPU tensor pack 优化
-
-| Metric | 优化前 | 优化后 |
-| --- | ---: | ---: |
-| tensor_pack_mean_ms | 8.8–9.0 | 2.85–3.00 |
-| preprocess_mean_ms | 10.7 | 4.56–4.63 |
-| total_mean_ms | 15.3 | 9.25–9.36 |
-| FPS | 65–70 | 107–108 |
-
-优化方式：
-
-- 基于 `cv::Mat::ptr<cv::Vec3b>()` 按行读取 letterboxed BGR 图像
-- 单次循环完成 BGR→RGB、`/255` normalize、HWC→CHW packing
-- 直接写入 CHW float tensor plane
-- 减少中间 Mat 与热路径随机访问
-
-### TensorRT runtime 优化
-
-TensorRT backend 使用持久化 device buffers：
-
-- input / output device buffer 按 capacity 复用
-- shape 变化时按需扩容
-- 推理热路径聚焦 H2D copy、enqueue、D2H copy、stream sync
-- static engine 与 dynamic engine 共享同一套 runtime buffer 管理策略
-
----
-
-## 结果说明
-
-以上性能数据来自本地 Ubuntu 22.04 + NVIDIA GPU 环境，主要用于展示该项目在同一环境下的 backend consistency、runtime profiling、dynamic shape 和 async pipeline 行为。不同 GPU、TensorRT 版本、OpenCV 构建方式和 CPU 配置会影响绝对延迟，建议以仓库内 benchmark 工具在目标环境重新生成结果表。
-
+3. **Benchmark 需要结合 QPS、P95/P99、queue_wait、batch_wait 和失败率共同判断。**
+   单个 QPS 数字不能代表服务表现。尾延迟 spike、GPU 负载波动、batch 成形情况都会影响结论，因此项目通过 `latency.csv`、`comparison.csv` 和 `report.md` 保留可追溯证据。

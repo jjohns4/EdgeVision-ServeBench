@@ -273,6 +273,29 @@ class TrtEngineRunner {
   Status Run(const std::vector<float>& input_tensor_values,
              const std::vector<int64_t>& input_shape,
              InferenceTensorOutput* output) {
+    if (input_shape.size() != 4) {
+      return Status(StatusCode::kInvalidArgument,
+                    "TensorRT input tensor shape must be 4D.");
+    }
+
+    if (input_shape[0] != 1) {
+      return Status(StatusCode::kInvalidArgument,
+                    "TensorRT dynamic runtime only supports batch size 1.");
+    }
+
+    return RunInternal(input_tensor_values, input_shape, output);
+  }
+
+  Status RunBatch(const std::vector<float>& input_tensor_values,
+                  const std::vector<int64_t>& input_shape,
+                  InferenceTensorOutput* output) {
+    return RunInternal(input_tensor_values, input_shape, output);
+  }
+
+ private:
+  Status RunInternal(const std::vector<float>& input_tensor_values,
+                     const std::vector<int64_t>& input_shape,
+                     InferenceTensorOutput* output) {
     if (output == nullptr) {
       return Status(StatusCode::kInvalidArgument,
                     "TensorRT output pointer is null.");
@@ -288,9 +311,9 @@ class TrtEngineRunner {
                     "TensorRT input tensor shape must be 4D.");
     }
 
-    if (input_shape[0] != 1) {
+    if (input_shape[0] <= 0) {
       return Status(StatusCode::kInvalidArgument,
-                    "TensorRT dynamic runtime only supports batch size 1.");
+                    "TensorRT batch size must be positive.");
     }
 
     const nvinfer1::Dims requested_input_dims = MakeDims(input_shape);
@@ -300,11 +323,14 @@ class TrtEngineRunner {
     if (HasDynamicDimension(engine_input_dims)) {
       if (!context_->setInputShape(input_tensor_name_.c_str(), requested_input_dims)) {
         return Status(StatusCode::kInternal,
-                      "Failed to set TensorRT input shape from preprocessed tensor.");
+                      std::string("TensorRT engine/profile rejected requested batch shape. ") +
+                          "The engine likely does not support batch size " +
+                          std::to_string(input_shape[0]) + ".");
       }
     } else if (!ShapesMatch(engine_input_dims, requested_input_dims)) {
       return Status(StatusCode::kInternal,
-                    "Preprocessed tensor shape does not match the TensorRT engine input shape.");
+                    std::string("TensorRT engine input shape does not support the requested batch size ") +
+                        std::to_string(input_shape[0]) + ".");
     }
 
     const size_t expected_input_elements = Volume(requested_input_dims);
@@ -317,7 +343,7 @@ class TrtEngineRunner {
         context_->getTensorShape(output_tensor_name_.c_str());
     if (HasDynamicDimension(output_dims)) {
       return Status(StatusCode::kInternal,
-                    "TensorRT output shape is unresolved after setting input shape.");
+                    "TensorRT output shape is unresolved after setting the batch input shape.");
     }
 
     const size_t output_elements = Volume(output_dims);
@@ -385,7 +411,6 @@ class TrtEngineRunner {
     return Status::Ok();
   }
 
- private:
   TrtLogger logger_;
   std::unique_ptr<nvinfer1::IRuntime, TrtDeleter<nvinfer1::IRuntime>> runtime_;
   std::unique_ptr<nvinfer1::ICudaEngine, TrtDeleter<nvinfer1::ICudaEngine>> engine_;

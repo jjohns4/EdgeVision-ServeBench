@@ -22,17 +22,25 @@ __pycache__/
 conda-meta/
 
 # Artifacts
+artifacts/models/
 artifacts/models/*.onnx
+artifacts/engines/
 artifacts/engines/*.engine
+artifacts/runs/
 artifacts/outputs/
 artifacts/logs/
-!artifacts/.gitkeep
+artifacts/.gitkeep
 
 # Dataset payloads
 data/coco/
 
 # Keep root data placeholder
 !data/.gitkeep
+
+# Repo-local docs and helper scripts are not tracked
+docs/
+scripts/
+AGENTS.md
 
 # Media outputs
 *.mp4

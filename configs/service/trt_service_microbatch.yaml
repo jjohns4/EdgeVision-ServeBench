@@ -1,0 +1,20 @@
+model:
+  backend: tensorrt
+  model_name: yolo11s
+  engine_path: artifacts/engines/yolo11s_dynamic_fp16_b4.engine
+  input_width: 640
+  input_height: 640
+
+service:
+  host: 127.0.0.1
+  port: 8080
+  workers: 1
+  queue_capacity: 64
+  request_timeout_ms: 2000
+  micro_batching:
+    enabled: true
+    max_batch_size: 4
+    max_wait_ms: 5
+
+profiling:
+  enabled: true

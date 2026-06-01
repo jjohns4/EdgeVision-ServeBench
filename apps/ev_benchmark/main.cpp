@@ -14,6 +14,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include "edgevision/config.hpp"
+#include "edgevision/core/run_artifacts.hpp"
 #include "edgevision/sync_runner.hpp"
 #include "edgevision/types.hpp"
 #include "../../src/preprocess/image_preprocessor.hpp"
@@ -41,8 +42,54 @@ struct BenchmarkConfig {
   bool preload_images = false;
 };
 
+struct RunArtifacts {
+  std::filesystem::path run_dir;
+  std::filesystem::path run_config_path;
+  std::filesystem::path summary_json_path;
+  std::filesystem::path report_md_path;
+};
+
 void PrintUsage(const char* argv0) {
   std::cerr << "Usage: " << argv0 << " <config.yaml>\n";
+}
+
+RunArtifacts CreateRunArtifacts(const edgevision::AppConfig& app_config) {
+  const std::string run_id =
+      edgevision::core::make_timestamp() + "_benchmark_" +
+      edgevision::core::sanitize_run_name(app_config.runtime.backend) + "_" +
+      edgevision::core::sanitize_run_name(app_config.model.model_name);
+
+  RunArtifacts artifacts;
+  artifacts.run_dir = std::filesystem::path("artifacts") / "runs" / run_id;
+  for (int suffix = 1; std::filesystem::exists(artifacts.run_dir); ++suffix) {
+    artifacts.run_dir =
+        std::filesystem::path("artifacts") / "runs" / (run_id + "_" + std::to_string(suffix));
+  }
+
+  edgevision::core::ensure_directory(artifacts.run_dir);
+  artifacts.run_config_path = artifacts.run_dir / "run_config.yaml";
+  artifacts.summary_json_path = artifacts.run_dir / "summary.json";
+  artifacts.report_md_path = artifacts.run_dir / "report.md";
+  return artifacts;
+}
+
+void WriteRunConfigSnapshot(const std::string& config_path,
+                            const edgevision::AppConfig& app_config,
+                            const RunArtifacts& artifacts) {
+  std::ostringstream fallback;
+  fallback << "source_config: " << config_path << "\n"
+           << "runtime:\n"
+           << "  backend: " << app_config.runtime.backend << "\n"
+           << "  device_id: " << app_config.runtime.device_id << "\n"
+           << "  enable_fp16: " << (app_config.runtime.enable_fp16 ? "true" : "false") << "\n"
+           << "model:\n"
+           << "  model_name: " << app_config.model.model_name << "\n"
+           << "  onnx_path: " << app_config.model.onnx_path << "\n"
+           << "  engine_path: " << app_config.model.engine_path << "\n"
+           << "  input_width: " << app_config.model.input_width << "\n"
+           << "  input_height: " << app_config.model.input_height << "\n";
+  edgevision::core::copy_config_or_write_fallback(
+      config_path, artifacts.run_config_path, fallback.str());
 }
 
 bool HasSupportedImageExtension(const std::filesystem::path& path) {
@@ -286,6 +333,177 @@ bool WriteSummaryJson(const std::filesystem::path& output_path,
   return true;
 }
 
+std::string BottleneckStage(const StageStats& image_load_stats,
+                            const StageStats& preprocess_stats,
+                            const StageStats& inference_stats,
+                            const StageStats& postprocess_stats) {
+  std::string stage = "image_load";
+  double max_mean_ms = image_load_stats.mean_ms;
+  if (preprocess_stats.mean_ms > max_mean_ms) {
+    stage = "preprocess";
+    max_mean_ms = preprocess_stats.mean_ms;
+  }
+  if (inference_stats.mean_ms > max_mean_ms) {
+    stage = "inference";
+    max_mean_ms = inference_stats.mean_ms;
+  }
+  if (postprocess_stats.mean_ms > max_mean_ms) {
+    stage = "postprocess";
+  }
+  return stage;
+}
+
+std::string BottleneckNotes(const StageStats& image_load_stats,
+                            const StageStats& preprocess_stats,
+                            const StageStats& inference_stats,
+                            const StageStats& postprocess_stats) {
+  const std::string stage =
+      BottleneckStage(image_load_stats, preprocess_stats, inference_stats, postprocess_stats);
+
+  std::ostringstream notes;
+  if (stage == "image_load") {
+    notes << "image loading dominates this run; use preload benchmark "
+          << "to isolate model runtime.";
+  } else if (stage == "preprocess") {
+    notes << "preprocess is the largest stage.";
+  } else if (stage == "inference") {
+    notes << "inference dominates this run.";
+  } else {
+    notes << "postprocess is the largest measured stage in this run.";
+  }
+
+  if (postprocess_stats.mean_ms >= inference_stats.mean_ms * 0.75 &&
+      postprocess_stats.mean_ms > 0.0) {
+    notes << " postprocess is non-trivial relative to inference.";
+  }
+  return notes.str();
+}
+
+bool WriteRunSummaryJson(const RunArtifacts& artifacts,
+                         const std::filesystem::path& legacy_summary_json_path,
+                         const edgevision::AppConfig& app_config,
+                         size_t image_count,
+                         size_t total_detections,
+                         double total_time_ms,
+                         const StageStats& image_load_stats,
+                         const StageStats& preprocess_stats,
+                         const StageStats& inference_stats,
+                         const StageStats& postprocess_stats,
+                         const StageStats& total_stats,
+                         double fps) {
+  std::ofstream output(artifacts.summary_json_path);
+  if (!output) {
+    return false;
+  }
+
+  output << "{\n"
+         << "  \"mode\": \"benchmark\",\n"
+         << "  \"backend\": \"" << edgevision::core::json_escape(app_config.runtime.backend) << "\",\n"
+         << "  \"model_name\": \"" << edgevision::core::json_escape(app_config.model.model_name) << "\",\n"
+         << "  \"image_count\": " << image_count << ",\n"
+         << "  \"processed_images\": " << image_count << ",\n"
+         << "  \"failed_images\": 0,\n"
+         << "  \"total_detections\": " << total_detections << ",\n"
+         << std::fixed << std::setprecision(6)
+         << "  \"total_time_ms\": " << total_time_ms << ",\n"
+         << "  \"fps\": " << fps << ",\n"
+         << "  \"total_mean_ms\": " << total_stats.mean_ms << ",\n"
+         << "  \"total_p95_ms\": " << total_stats.p95_ms << ",\n"
+         << "  \"image_load_mean_ms\": " << image_load_stats.mean_ms << ",\n"
+         << "  \"preprocess_mean_ms\": " << preprocess_stats.mean_ms << ",\n"
+         << "  \"inference_mean_ms\": " << inference_stats.mean_ms << ",\n"
+         << "  \"postprocess_mean_ms\": " << postprocess_stats.mean_ms << ",\n"
+         << "  \"legacy_summary_json\": \""
+         << edgevision::core::json_escape(legacy_summary_json_path.string()) << "\",\n"
+         << "  \"report_md\": \""
+         << edgevision::core::json_escape(artifacts.report_md_path.string()) << "\"\n"
+         << "}\n";
+  return true;
+}
+
+void WriteReportStageRow(std::ostream& output,
+                         const char* stage,
+                         const StageStats& stats) {
+  output << "| " << stage << " | " << std::fixed << std::setprecision(6)
+         << stats.mean_ms << " | " << stats.p50_ms << " | "
+         << stats.p95_ms << " | " << stats.p99_ms << " |\n";
+}
+
+bool WriteBenchmarkReport(const RunArtifacts& artifacts,
+                          const std::filesystem::path& legacy_summary_json_path,
+                          const std::string& config_path,
+                          const edgevision::AppConfig& app_config,
+                          size_t image_count,
+                          size_t total_detections,
+                          double total_time_ms,
+                          const StageStats& image_load_stats,
+                          const StageStats& resize_letterbox_stats,
+                          const StageStats& tensor_pack_stats,
+                          const StageStats& preprocess_stats,
+                          const StageStats& inference_stats,
+                          const StageStats& postprocess_stats,
+                          const StageStats& total_stats,
+                          double fps) {
+  std::ofstream output(artifacts.report_md_path);
+  if (!output) {
+    return false;
+  }
+
+  const std::string bottleneck_notes =
+      BottleneckNotes(image_load_stats, preprocess_stats, inference_stats, postprocess_stats);
+
+  output << "# EdgeVision Benchmark Report\n\n"
+         << "## Run Info\n\n"
+         << "| field | value |\n"
+         << "| --- | --- |\n"
+         << "| mode | benchmark |\n"
+         << "| backend | " << app_config.runtime.backend << " |\n"
+         << "| model | " << app_config.model.model_name << " |\n"
+         << "| input_size | " << app_config.model.input_width << "x"
+         << app_config.model.input_height << " |\n"
+         << "| source_config | " << config_path << " |\n"
+         << "| run_dir | " << artifacts.run_dir.string() << " |\n\n"
+         << "## Summary Table\n\n"
+         << "| metric | value |\n"
+         << "| --- | ---: |\n"
+         << "| processed_images | " << image_count << " |\n"
+         << "| failed_images | 0 |\n"
+         << "| total_detections | " << total_detections << " |\n"
+         << std::fixed << std::setprecision(6)
+         << "| total_time_ms | " << total_time_ms << " |\n"
+         << "| fps | " << fps << " |\n"
+         << "| total_mean_ms | " << total_stats.mean_ms << " |\n"
+         << "| total_p95_ms | " << total_stats.p95_ms << " |\n\n"
+         << "## Latency Table\n\n"
+         << "| stage | mean_ms | p50_ms | p95_ms | p99_ms |\n"
+         << "| --- | ---: | ---: | ---: | ---: |\n";
+  WriteReportStageRow(output, "image_load", image_load_stats);
+  WriteReportStageRow(output, "resize_letterbox", resize_letterbox_stats);
+  WriteReportStageRow(output, "tensor_pack", tensor_pack_stats);
+  WriteReportStageRow(output, "preprocess", preprocess_stats);
+  WriteReportStageRow(output, "inference", inference_stats);
+  WriteReportStageRow(output, "postprocess", postprocess_stats);
+  WriteReportStageRow(output, "total", total_stats);
+
+  output << "\n## Bottleneck Notes\n\n"
+         << "- Bottleneck stage: "
+         << BottleneckStage(image_load_stats, preprocess_stats, inference_stats,
+                            postprocess_stats)
+         << "\n"
+         << "- " << bottleneck_notes << "\n\n"
+         << "## Artifacts\n\n"
+         << "| artifact | path |\n"
+         << "| --- | --- |\n"
+         << "| run_config | " << artifacts.run_config_path.string() << " |\n"
+         << "| run_summary | " << artifacts.summary_json_path.string() << " |\n"
+         << "| report | " << artifacts.report_md_path.string() << " |\n"
+         << "| legacy_summary | " << legacy_summary_json_path.string() << " |\n\n"
+         << "`latency.csv` is deferred for this minimal Stage 0.5-A change; "
+         << "the existing summary statistics remain the regression source.\n";
+
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -317,6 +535,16 @@ int main(int argc, char** argv) {
   std::filesystem::remove(runtime_config_path, remove_runtime_config_error);
   if (!status.ok()) {
     std::cerr << "Failed to load app config: " << status.message() << "\n";
+    return 1;
+  }
+
+  RunArtifacts run_artifacts;
+  try {
+    run_artifacts = CreateRunArtifacts(app_config);
+    WriteRunConfigSnapshot(config_path, app_config, run_artifacts);
+  } catch (const std::exception& ex) {
+    std::cerr << "Failed to prepare benchmark run artifacts: "
+              << ex.what() << "\n";
     return 1;
   }
 
@@ -378,7 +606,8 @@ int main(int argc, char** argv) {
             << " | max_images=" << benchmark_config.max_images
             << " | images_to_process=" << images_to_process
             << " | preload_images=" << (benchmark_config.preload_images ? "true" : "false")
-            << " | summary_json=" << benchmark_config.summary_json_path << "\n";
+            << " | run_dir=" << run_artifacts.run_dir
+            << " | legacy_summary_json=" << benchmark_config.summary_json_path << "\n";
 
   std::vector<double> image_load_latencies_ms;
   std::vector<double> resize_letterbox_latencies_ms;
@@ -456,6 +685,26 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  if (!WriteRunSummaryJson(run_artifacts, summary_json_path, app_config,
+                           total_latencies_ms.size(), total_detections,
+                           total_time_ms, image_load_stats, preprocess_stats,
+                           inference_stats, postprocess_stats, total_stats, fps)) {
+    std::cerr << "Failed to write run summary JSON: "
+              << run_artifacts.summary_json_path << "\n";
+    return 1;
+  }
+
+  if (!WriteBenchmarkReport(run_artifacts, summary_json_path, config_path, app_config,
+                            total_latencies_ms.size(), total_detections,
+                            total_time_ms, image_load_stats,
+                            resize_letterbox_stats, tensor_pack_stats,
+                            preprocess_stats, inference_stats, postprocess_stats,
+                            total_stats, fps)) {
+    std::cerr << "Failed to write benchmark report: "
+              << run_artifacts.report_md_path << "\n";
+    return 1;
+  }
+
   if (!benchmark_config.visualization_sink_path.empty()) {
     std::error_code remove_error;
     std::filesystem::remove(benchmark_config.visualization_sink_path, remove_error);
@@ -468,25 +717,37 @@ int main(int argc, char** argv) {
 
   edgevision::internal::ClearPreloadedImages();
 
-  std::cout << "Benchmark finished"
-            << " | backend=" << app_config.runtime.backend
-            << " | model_name=" << app_config.model.model_name
-            << " | image_count=" << total_latencies_ms.size()
-            << " | total_detections=" << total_detections
-            << " | total_time_ms=" << std::fixed << std::setprecision(3) << total_time_ms
-            << " | preload_total_ms=" << preload_total_ms
-            << " | image_load_mean_ms=" << image_load_stats.mean_ms
-            << " | resize_letterbox_mean_ms=" << resize_letterbox_stats.mean_ms
-            << " | normalize_chw_mean_ms=" << normalize_chw_stats.mean_ms
-            << " | tensor_pack_mean_ms=" << tensor_pack_stats.mean_ms
-            << " | preprocess_mean_ms=" << preprocess_stats.mean_ms
-            << " | inference_mean_ms=" << inference_stats.mean_ms
-            << " | postprocess_mean_ms=" << postprocess_stats.mean_ms
-            << " | visualization_mean_ms=" << visualization_stats.mean_ms
-            << " | total_mean_ms=" << total_stats.mean_ms
-            << " | total_p95_ms=" << total_stats.p95_ms
-            << " | fps=" << fps
-            << " | summary_json=" << summary_json_path << "\n";
+  const std::string bottleneck_stage =
+      BottleneckStage(image_load_stats, preprocess_stats, inference_stats, postprocess_stats);
+
+  std::cout << "\nEdgeVision Benchmark\n"
+            << "  mode: benchmark\n"
+            << "  backend: " << app_config.runtime.backend << "\n"
+            << "  model: " << app_config.model.model_name << "\n"
+            << "  images: " << total_latencies_ms.size()
+            << " processed, 0 failed\n"
+            << "  output_dir: " << run_artifacts.run_dir << "\n"
+            << std::fixed << std::setprecision(3)
+            << "Result\n"
+            << "  detections: " << total_detections << "\n"
+            << "  fps: " << fps << "\n"
+            << "  total_mean_ms: " << total_stats.mean_ms << "\n"
+            << "  total_p95_ms: " << total_stats.p95_ms << "\n"
+            << "Latency mean\n"
+            << "  image_load_ms: " << image_load_stats.mean_ms << "\n"
+            << "  preprocess_ms: " << preprocess_stats.mean_ms << "\n"
+            << "  inference_ms: " << inference_stats.mean_ms << "\n"
+            << "  postprocess_ms: " << postprocess_stats.mean_ms << "\n"
+            << "Bottleneck\n"
+            << "  stage: " << bottleneck_stage << "\n"
+            << "  note: "
+            << BottleneckNotes(image_load_stats, preprocess_stats, inference_stats,
+                               postprocess_stats)
+            << "\n"
+            << "Artifacts\n"
+            << "  report: " << run_artifacts.report_md_path << "\n"
+            << "  summary: " << run_artifacts.summary_json_path << "\n"
+            << "  legacy_summary: " << summary_json_path << "\n";
 
   return 0;
 }

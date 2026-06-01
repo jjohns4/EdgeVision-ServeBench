@@ -1,0 +1,15 @@
+server:
+  infer_url: http://127.0.0.1:8080/v1/infer
+  metrics_url: http://127.0.0.1:8080/metrics
+
+request:
+  image_path: data/coco/images/val2017/000000000139.jpg
+  total_requests: 50
+  warmup_requests: 5
+  client_timeout_ms: 5000
+
+sweep:
+  concurrency: [1, 2, 4, 8]
+
+output:
+  run_name: service_concurrency_sweep

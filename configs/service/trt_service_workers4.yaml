@@ -1,0 +1,16 @@
+model:
+  backend: tensorrt
+  model_name: yolo11s
+  engine_path: artifacts/engines/yolo11s_fp16.engine
+  input_width: 640
+  input_height: 640
+
+service:
+  host: 127.0.0.1
+  port: 8080
+  workers: 4
+  queue_capacity: 64
+  request_timeout_ms: 2000
+
+profiling:
+  enabled: true

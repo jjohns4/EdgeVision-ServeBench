@@ -127,22 +127,6 @@ add_executable(ev_detect_image
 
 target_link_libraries(ev_detect_image PRIVATE edgevision_sdk)
 
-add_executable(ev_export_coco
-  apps/ev_export_coco_ort/main.cpp)
-
-target_link_libraries(ev_export_coco
-  PRIVATE
-    edgevision_sdk
-    yaml-cpp)
-
-add_executable(ev_export_coco_ort
-  apps/ev_export_coco_ort/main.cpp)
-
-target_link_libraries(ev_export_coco_ort
-  PRIVATE
-    edgevision_sdk
-    yaml-cpp)
-
 add_executable(ev_benchmark
   apps/ev_benchmark/main.cpp)
 
@@ -160,7 +144,47 @@ target_link_libraries(ev_async_benchmark
     edgevision_sdk
     yaml-cpp)
 
-set_target_properties(edgevision_sdk ev_detect_image ev_export_coco ev_export_coco_ort ev_benchmark ev_async_benchmark PROPERTIES
+add_executable(ev_serve
+  apps/ev_serve/main.cpp)
+
+target_include_directories(ev_serve
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}"
+    "${OpenCV_INCLUDE_DIRS}")
+target_link_libraries(ev_serve
+  PRIVATE
+    edgevision_sdk
+    edgevision_tensorrt
+    yaml-cpp)
+
+add_executable(ev_bench_client
+  apps/ev_bench_client/main.cpp)
+
+target_link_libraries(ev_bench_client
+  PRIVATE
+    yaml-cpp)
+
+target_include_directories(ev_bench_client
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}/include")
+
+add_executable(ev_batch_sanity
+  apps/ev_batch_sanity/main.cpp)
+
+target_include_directories(ev_batch_sanity
+  PRIVATE
+    "${PROJECT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/src"
+    "${OpenCV_INCLUDE_DIRS}")
+
+target_link_libraries(ev_batch_sanity
+  PRIVATE
+    edgevision_sdk
+    edgevision_tensorrt
+    ${OpenCV_LIBS}
+    yaml-cpp)
+
+set_target_properties(edgevision_sdk ev_detect_image ev_benchmark ev_async_benchmark ev_serve ev_bench_client ev_batch_sanity PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
 
 message(STATUS "TensorRT include: ${TENSORRT_INCLUDE_DIR}")
